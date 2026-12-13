@@ -1,6 +1,6 @@
 # vimp
 
-Mod multijugador no oficial para jugar entre amigos en el juego corriendo en VODKA con VISE.
+Mod multijugador no oficial para jugar entre amigos. Funciona como plugin de VISE, asi que sirve en cualquier emulador compatible con VISE (Vodka, LarpCity, Darner, Old Wolf / VIctory, Vesper...). Instalacion paso a paso para cada uno: ver [packaging/LEEME.txt](packaging/LEEME.txt), que tambien va dentro del zip.
 Cada jugador usa su propia copia del juego; este repositorio solo tiene código nuestro
 (nada del juego, ni ejecutables, ni assets, ni offsets copiados a mano).
 
