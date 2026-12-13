@@ -3,6 +3,7 @@
 #include "config.hpp"
 #include "ui.hpp"
 #include "vise_game_impl.hpp"
+#include "vise_menu_ext_abi.h"
 
 #include "vimp/discovery.hpp"
 #include "vimp/net.hpp"
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -138,6 +140,28 @@ struct Plugin {
     uint8_t poll_down[256] = {};
 #endif
 
+    // Work posted from other threads (VISE Menu callbacks) to run on the script tick.
+    std::mutex cmd_mu;
+    std::vector<std::function<void()>> cmds;
+    void post(std::function<void()> fn)
+    {
+        std::lock_guard<std::mutex> lk(cmd_mu);
+        cmds.push_back(std::move(fn));
+    }
+
+    // Our page inside VISE Menu (works even when VISE cannot draw a HUD for us).
+    struct MenuPage {
+        const vise_menu_ext_v1* ext = nullptr;
+        bool attached = false;
+        bool updates = false;
+        double next_try_ms = 0;
+        double next_refresh_ms = 0;
+        vise_menu_ext_handle_t submenu = 0, status = 0, ips = 0, players = 0, search = 0, host = 0,
+                               join_last = 0, leave = 0, debug = 0;
+        vise_menu_ext_handle_t lan[6] = {};
+        std::vector<vise_menu_ext_handle_t> all;
+    } menu;
+
     void log(LogLevel lvl, const std::string& text) { logger.write(host, lvl, text); }
 };
 
@@ -211,6 +235,189 @@ void stop_hosting()
         g->server->stop();
         g->server.reset();
     }
+}
+
+
+// ---------------------------------------------------------------------------
+// VISE Menu page
+
+constexpr const char* kMenuPage = "vimp_multijugador";
+
+const vise_menu_ext_v1* resolve_menu_ext()
+{
+#ifdef _WIN32
+    HMODULE mod = GetModuleHandleW(L"vise-menu.asi");
+    if (!mod)
+        return nullptr;
+    auto get_ext = reinterpret_cast<vise_menu_get_ext_v1_fn>(GetProcAddress(mod, "vise_menu_get_ext_v1"));
+    if (!get_ext)
+        return nullptr;
+    const vise_menu_ext_v1* ext = get_ext();
+    if (!vise_menu_ext_compatible(ext) || !ext->register_submenu || !ext->register_action ||
+        !ext->register_toggle || !ext->unregister_item || !ext->unregister_submenu)
+        return nullptr;
+    return ext;
+#else
+    return nullptr;
+#endif
+}
+
+void VISE_CALL menu_search(void*) { g->post([] { start_lan_search(); }); }
+void VISE_CALL menu_host(void*) { g->post([] { host_game(); }); }
+void VISE_CALL menu_leave(void*)
+{
+    g->post([] {
+        if (g->server)
+            stop_hosting();
+        else
+            g->session->disconnect(g->game.get(), "te desconectaste");
+    });
+}
+void VISE_CALL menu_join_last(void*)
+{
+    g->post([] {
+        if (g->cfg.last_host.empty()) {
+            g->ui->notify("No hay IP guardada: usa F8 -> Unirse por IP, o last_host en vimp.ini", now_ms_f());
+            return;
+        }
+        std::string h;
+        uint16_t p = 0;
+        split_host_port(g->cfg.last_host, h, p, kDefaultPort);
+        join(h, p);
+    });
+}
+void VISE_CALL menu_join_lan(void* user)
+{
+    const auto idx = static_cast<std::size_t>(reinterpret_cast<uintptr_t>(user));
+    g->post([idx] {
+        LanServerInfo s;
+        {
+            std::lock_guard<std::mutex> lk(g->lan_mu);
+            if (idx >= g->lan_results.size())
+                return;
+            s = g->lan_results[idx];
+        }
+        join(s.address, s.port);
+    });
+}
+void VISE_CALL menu_debug(void*, int32_t on)
+{
+    g->post([on] {
+        g->cfg.debug_overlay = on != 0;
+        save_config();
+    });
+}
+
+void try_attach_menu(double now)
+{
+    auto& m = g->menu;
+    if (m.attached || now < m.next_try_ms)
+        return;
+    m.next_try_ms = now + 2000;
+    const vise_menu_ext_v1* ext = resolve_menu_ext();
+    if (!ext)
+        return;
+    if (ext->register_submenu(kMenuPage, "vimp - Multijugador",
+                              "Jugar online con amigos: hostear, buscar partidas en la LAN o unirse por IP.",
+                              &m.submenu) != VISE_OK)
+        return;
+    m.ext = ext;
+    m.updates = vise_menu_ext_has_item_updates(ext);
+    auto add = [&](vise_menu_ext_handle_t h) {
+        if (h)
+            m.all.push_back(h);
+        return h;
+    };
+    if (m.updates) {
+        ext->register_info(kMenuPage, "Estado", "Desconectado", &m.status);
+        add(m.status);
+    }
+    ext->register_action(kMenuPage, "Buscar partidas en la LAN",
+                         "Busca partidas en tu red (tambien Radmin VPN / Hamachi). Las encontradas aparecen abajo.",
+                         &menu_search, nullptr, &m.search);
+    add(m.search);
+    for (std::size_t i = 0; i < 6; ++i) {
+        ext->register_action(kMenuPage, "-", "Entrar a esta partida", &menu_join_lan,
+                             reinterpret_cast<void*>(static_cast<uintptr_t>(i)), &m.lan[i]);
+        add(m.lan[i]);
+        if (m.updates && m.lan[i])
+            ext->set_visible(m.lan[i], 0);
+    }
+    ext->register_action(kMenuPage, "Hostear partida (LAN)",
+                         "Crea una partida en tu PC. Tus amigos la encuentran con 'Buscar partidas en la LAN'.",
+                         &menu_host, nullptr, &m.host);
+    add(m.host);
+    ext->register_action(kMenuPage, "Unirse a la ultima IP",
+                         "Usa la IP guardada (F8 -> Unirse por IP, o last_host en plugins\\vimp.ini).",
+                         &menu_join_last, nullptr, &m.join_last);
+    add(m.join_last);
+    ext->register_action(kMenuPage, "Desconectar / cerrar partida", "Sale de la partida (o la cierra si sos el host).",
+                         &menu_leave, nullptr, &m.leave);
+    add(m.leave);
+    ext->register_toggle(kMenuPage, "Datos del jugador en pantalla", "Posicion, rumbo, velocidad y vehiculo (prueba H1).",
+                         g->cfg.debug_overlay ? 1 : 0, &menu_debug, nullptr, &m.debug);
+    add(m.debug);
+    if (m.updates) {
+        ext->register_info(kMenuPage, "Jugadores", "-", &m.players);
+        add(m.players);
+        ext->register_info(kMenuPage, "IPs de esta PC", "-", &m.ips);
+        add(m.ips);
+    }
+    m.attached = true;
+    g->log(LogLevel::Info, "pagina agregada en VISE Menu -> Extensions & Custom Menus -> vimp - Multijugador");
+}
+
+void refresh_menu(double now)
+{
+    auto& m = g->menu;
+    if (!m.attached || !m.updates || now < m.next_refresh_ms)
+        return;
+    m.next_refresh_ms = now + 1000;
+    const auto* ext = m.ext;
+    std::string status = g->session->status_text();
+    if (g->server)
+        status = "[HOST] " + status;
+    ext->set_info_text(m.status, status.c_str());
+    std::string ps;
+    for (const auto& p : g->session->players())
+        ps += (ps.empty() ? "" : ", ") + p.name + " " + std::to_string(p.ping_ms) + "ms";
+    ext->set_info_text(m.players, ps.empty() ? "-" : ps.c_str());
+    std::string ips;
+    for (const auto& ip : local_ipv4_addresses())
+        ips += (ips.empty() ? "" : ", ") + ip;
+    ext->set_info_text(m.ips, ips.empty() ? "-" : ips.c_str());
+    ext->set_label(m.search, g->lan_busy ? "Buscando partidas..." : "Buscar partidas en la LAN");
+    std::vector<LanServerInfo> found;
+    {
+        std::lock_guard<std::mutex> lk(g->lan_mu);
+        found = g->lan_results;
+    }
+    for (std::size_t i = 0; i < 6; ++i) {
+        if (!m.lan[i])
+            continue;
+        if (i < found.size()) {
+            const auto& s = found[i];
+            const std::string label = "  Entrar: " + s.name + " (" + s.address + ") " + std::to_string(s.players) + "/" +
+                                      std::to_string(s.max_players);
+            ext->set_label(m.lan[i], label.c_str());
+            ext->set_visible(m.lan[i], 1);
+        } else {
+            ext->set_visible(m.lan[i], 0);
+        }
+    }
+}
+
+void detach_menu()
+{
+    auto& m = g->menu;
+    if (!m.attached)
+        return;
+    if (resolve_menu_ext() == m.ext) {
+        for (auto h : m.all)
+            m.ext->unregister_item(h);
+        m.ext->unregister_submenu(m.submenu);
+    }
+    m = {};
 }
 
 UiActions make_actions()
@@ -310,6 +517,18 @@ void VISE_CALL on_tick(void*, double)
         if (!g->has_keyboard)
             poll_keyboard();
 #endif
+        {
+            std::vector<std::function<void()>> cmds;
+            {
+                std::lock_guard<std::mutex> lk(g->cmd_mu);
+                cmds.swap(g->cmds);
+            }
+            for (auto& c : cmds)
+                c();
+        }
+        try_attach_menu(now);
+        refresh_menu(now);
+
         UiModel model;
         model.version = VIMP_VERSION;
         model.hosting = g->server != nullptr;
@@ -485,6 +704,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
             (void)g->host.unregister_hud(g->hud);
         if (vise_handle_valid(g->tick))
             (void)g->host.unregister_tick(g->tick);
+        detach_menu();
         if (g->session)
             g->session->disconnect(nullptr, "el juego se cerro");
         if (g->server) {
