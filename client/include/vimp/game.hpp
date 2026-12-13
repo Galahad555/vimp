@@ -106,6 +106,16 @@ public:
     virtual void blip_move(int32_t blip, Vec3f pos) = 0;
     virtual void blip_remove(int32_t& blip) = 0;
 
+    // Outfits ("the look": clothes, hair, head, body...). Items are
+    // (variant << 32 | item hash). read_outfit gives nullopt when it cannot read.
+    virtual bool outfit_supported() = 0;
+    virtual std::optional<std::vector<uint64_t>> read_outfit(EntityRef ped) = 0;
+    // Starts dressing: returns a job id (>= 0) or -1. refused = items the game did not take.
+    virtual int32_t outfit_begin(const std::vector<uint64_t>& items, int& refused) = 0;
+    // 1 = the ped wears it now, 0 = still loading, -1 = failed.
+    virtual int outfit_poll(int32_t job, EntityRef ped) = 0;
+    virtual void outfit_end(int32_t job) = 0;
+
     // Keeps the player from acting this frame (call every tick while our UI takes the keys).
     virtual void block_controls() = 0;
 

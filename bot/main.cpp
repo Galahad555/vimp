@@ -6,7 +6,9 @@
 //
 // By default it circles around the first real player it sees, so you meet it
 // in game without typing coordinates. In chat: "!ven" moves its circle to you,
-// "!caminar" / "!correr" / "!manejar" change its mode.
+// "!caminar" / "!correr" / "!manejar" change its mode. It also dresses like
+// the first player whose look it receives ("!ropa" copies yours again), so
+// the look sync can be tested alone.
 #include "vimp/discovery.hpp"
 #include "vimp/interp.hpp"
 #include "vimp/net.hpp"
@@ -147,6 +149,21 @@ int main(int argc, char** argv)
     double last_tick = t_start;
 
     auto say = [&](const std::string& s) { client.send(vimp::Chat{0, s}); };
+    std::map<uint16_t, vimp::Appearance> looks;
+    uint16_t look_of = vimp::kNoPlayer;   // whose look the bot wears
+    uint16_t look_rev = 0;
+    auto wear = [&](uint16_t from) {
+        auto it = looks.find(from);
+        if (it == looks.end())
+            return false;
+        look_of = from;
+        vimp::Appearance a = it->second;
+        a.id = vimp::kNoPlayer;
+        a.revision = ++look_rev;
+        client.send(a);
+        std::printf("me visto como %s (%zu piezas)\n", names[from].c_str(), a.items.size());
+        return true;
+    };
 
     while (!g_quit) {
         const double t = vimp::now_ms_f();
@@ -159,7 +176,7 @@ int main(int argc, char** argv)
                 std::printf("conectado como id %u a '%s'\n", my_id,
                             std::get<vimp::Welcome>(ev.msg).server_name.c_str());
                 say(std::string("hola! soy un bot. modo: ") + mode_name(mode) +
-                    ". escriban !ven, !caminar, !correr o !manejar");
+                    ". escriban !ven, !caminar, !correr, !manejar o !ropa");
             } else if (ev.kind == vimp::ClientEvent::Kind::Disconnected) {
                 std::printf("desconectado: %s\n", ev.reason.c_str());
                 return 1;
@@ -176,11 +193,17 @@ int main(int argc, char** argv)
                     std::printf("doy vueltas cerca de %s (%.1f, %.1f, %.1f)\n", names[s->id].c_str(),
                                 s->pos.x, s->pos.y, s->pos.z);
                 }
+            } else if (auto* ap = std::get_if<vimp::Appearance>(&ev.msg)) {
+                looks[ap->id] = *ap;
+                if (look_of == vimp::kNoPlayer || look_of == ap->id)
+                    wear(ap->id);
             } else if (auto* c = std::get_if<vimp::Chat>(&ev.msg)) {
                 std::printf("[chat] %s: %s\n", c->from ? names[c->from].c_str() : "servidor", c->text.c_str());
                 if (c->from == my_id)
                     continue;
-                if (c->text == "!ven" && states.count(c->from)) {
+                if (c->text == "!ropa") {
+                    say(wear(c->from) ? "me pongo tu ropa" : "todavia no me llego tu ropa");
+                } else if (c->text == "!ven" && states.count(c->from)) {
                     center = states[c->from].pos + vimp::Vec3f{4.f, 4.f, 0.f};
                     say("voy!");
                 } else if (c->text == "!caminar" || c->text == "!correr" || c->text == "!manejar") {

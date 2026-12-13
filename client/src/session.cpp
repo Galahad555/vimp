@@ -12,6 +12,8 @@ constexpr double kSpawnFindTimeoutMs = 6000;
 constexpr double kRetaskIntervalMs = 250;
 constexpr double kSeatRetryMs = 1000;
 constexpr double kWorldSendMs = 5000;
+constexpr double kOutfitReadMs = 2000;
+constexpr double kDressTimeoutMs = 8000;
 constexpr double kReconnectDelayMs = 3000;
 constexpr int kMaxReconnects = 5;
 constexpr float kPedTeleportDist = 6.f;
@@ -226,6 +228,7 @@ void Session::tick(IGame& game, double now)
 
     manage_local_vehicle(game, me, now);
     send_local_state(game, me, now);
+    send_local_outfit(game, me, now);
     update_vehicles(game, me, now);
     update_remotes(game, me, now);
     sync_world(game, now);
@@ -243,6 +246,8 @@ void Session::handle_events(IGame& game, double now)
             const bool was_reconnect = state_ == SessionState::Reconnecting;
             state_ = SessionState::Online;
             reconnect_attempts_ = 0;
+            outfit_sent_ = false;          // the (new) server needs my look again
+            next_outfit_read_ms_ = 0;
             last_error_.clear();
             add_chat("", (was_reconnect ? "Reconectado a " : "Conectado a ") + server_name_, now);
             log(game, LogLevel::Info, "conectado como id " + std::to_string(my_id_) + " a '" + server_name_ + "'");
@@ -296,6 +301,20 @@ void Session::on_message(IGame& game, const Message& msg, double now)
         auto it = remotes_.find(m->id);
         if (it != remotes_.end())
             it->second.buf.push(*m, now);
+    } else if (auto* m = std::get_if<Appearance>(&msg)) {
+        auto it = remotes_.find(m->id);
+        if (it != remotes_.end()) {
+            Remote& r = it->second;
+            r.outfit = m->items;
+            r.outfit_rev = m->revision;
+            r.has_outfit = !m->items.empty();
+            r.dressed = false;           // dress again with the new look
+            r.dress_failures = 0;
+            r.dress_retry_ms = 0;
+            log(game, LogLevel::Info,
+                "ropa de " + r.name + ": " + std::to_string(m->items.size()) + " piezas (version " +
+                    std::to_string(m->revision) + ")");
+        }
     } else if (auto* m = std::get_if<PlayerPing>(&msg)) {
         auto it = remotes_.find(m->id);
         if (it != remotes_.end())
@@ -631,6 +650,7 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
             continue;
         }
         update_remote_motion(game, r, *sample, now);
+        update_dress(game, r, now);
     }
 }
 
@@ -640,6 +660,8 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         return;
     auto fail = [&](const std::string& why) {
         ++r.spawn_failures;
+        if (r.model == s.model && r.model != chosen_ped_model_)
+            ++r.player_model_failures;   // after two, back to the placeholder model
         r.spawn = Remote::Spawn::None;
         r.retry_after_ms = now + 3000.0 * std::min(r.spawn_failures, 5);
         if (r.model)
@@ -656,7 +678,11 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
     };
     switch (r.spawn) {
     case Remote::Spawn::None:
-        r.model = pick_ped_model(game);
+        r.model = 0;
+        if (cfg_.use_player_model && s.model != 0 && r.player_model_failures < 2 && game.model_valid(s.model))
+            r.model = s.model;
+        if (r.model == 0)
+            r.model = pick_ped_model(game);
         if (r.model == 0) {
             r.retry_after_ms = now + 30000;
             return;
@@ -773,6 +799,8 @@ void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s,
 
 void Session::despawn_remote(IGame& game, Remote& r)
 {
+    stop_dress(game, r);
+    r.dressed = false;
     if (r.ped.valid() && game.entity_exists(r.ped)) {
         if (game.ped_vehicle(r.ped).valid())
             game.ped_leave_vehicle_now(r.ped);
@@ -780,6 +808,86 @@ void Session::despawn_remote(IGame& game, Remote& r)
     }
     r.ped = {};
     r.spawn = Remote::Spawn::None;
+}
+
+// ---------------------------------------------------------------------------
+// Looks (outfits)
+
+void Session::send_local_outfit(IGame& game, const LocalPlayer& me, double now)
+{
+    if (!cfg_.sync_outfits || now < next_outfit_read_ms_ || !game.outfit_supported())
+        return;
+    next_outfit_read_ms_ = now + kOutfitReadMs;
+    auto items = game.read_outfit(me.ped);
+    if (!items || items->empty())
+        return;
+    std::sort(items->begin(), items->end());
+    if (items->size() > kMaxOutfitItems)
+        items->resize(kMaxOutfitItems);
+    // Send a look only once two reads in a row agree, so a change in progress
+    // (the game swaps pieces over a few frames) is not sent half done.
+    if (*items != my_outfit_candidate_) {
+        my_outfit_candidate_ = *items;
+        next_outfit_read_ms_ = now + 500;
+        return;
+    }
+    if (outfit_sent_ && *items == my_outfit_)
+        return;
+    my_outfit_ = *items;
+    outfit_sent_ = true;
+    ++my_outfit_rev_;
+    net_->send(Appearance{kNoPlayer, my_outfit_rev_, me.model, my_outfit_});
+    log(game, LogLevel::Info,
+        "mi ropa: " + std::to_string(my_outfit_.size()) + " piezas enviadas (version " +
+            std::to_string(my_outfit_rev_) + ")");
+}
+
+void Session::update_dress(IGame& game, Remote& r, double now)
+{
+    if (!cfg_.sync_outfits || !r.has_outfit || !r.ped.valid())
+        return;
+    if (r.dress_job < 0) {
+        if (r.dressed && r.dressed_rev == r.outfit_rev)
+            return;
+        if (now < r.dress_retry_ms || r.dress_failures >= 4)
+            return;
+        int refused = 0;
+        r.dress_job = game.outfit_begin(r.outfit, refused);
+        r.dress_started_ms = now;
+        r.dressed_rev = r.outfit_rev;
+        if (refused > 0)
+            log(game, LogLevel::Warn,
+                "ropa de " + r.name + ": el juego no acepto " + std::to_string(refused) + " de " +
+                    std::to_string(r.outfit.size()) + " piezas");
+        if (r.dress_job < 0) {
+            ++r.dress_failures;
+            r.dress_retry_ms = now + 3000.0 * r.dress_failures;
+            log(game, LogLevel::Warn, "no se pudo empezar a vestir a " + r.name);
+        }
+        return;
+    }
+    const int st = game.outfit_poll(r.dress_job, r.ped);
+    if (st == 0 && now - r.dress_started_ms < kDressTimeoutMs)
+        return;
+    game.outfit_end(r.dress_job);
+    r.dress_job = -1;
+    if (st == 1) {
+        r.dressed = true;
+        r.dress_failures = 0;
+        log(game, LogLevel::Info, "copia de " + r.name + " vestida con su ropa");
+    } else {
+        ++r.dress_failures;
+        r.dress_retry_ms = now + 3000.0 * r.dress_failures;
+        log(game, LogLevel::Warn,
+            std::string("no se pudo vestir a ") + r.name + (st == 0 ? " (tardo demasiado)" : " (el juego lo rechazo)"));
+    }
+}
+
+void Session::stop_dress(IGame& game, Remote& r)
+{
+    if (r.dress_job >= 0)
+        game.outfit_end(r.dress_job);
+    r.dress_job = -1;
 }
 
 void Session::update_blip(IGame& game, Remote& r, Vec3f pos, double now)

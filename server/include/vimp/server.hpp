@@ -67,6 +67,7 @@ private:
         bool joined = false;
         std::string name;
         std::optional<PlayerState> last_state;
+        std::optional<Appearance> appearance;
         uint32_t last_state_ms = 0;
         uint32_t connected_ms = 0;
     };

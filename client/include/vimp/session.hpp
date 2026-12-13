@@ -33,6 +33,8 @@ struct SessionConfig {
     double send_interval_ms = 50.0; // 20 Hz
     bool sync_world = true;
     bool map_blips = true;          // other players as dots on the map / minimap
+    bool sync_outfits = true;       // send my look and dress the others' copies in theirs
+    bool use_player_model = false;  // build each copy from that player's own model (experimental)
     std::string mod_version = VIMP_SESSION_VERSION;
 };
 
@@ -107,6 +109,7 @@ private:
         double spawn_requested_ms = 0;
         Vec3f spawn_pos;
         int spawn_failures = 0;
+        int player_model_failures = 0;
         double retry_after_ms = 0;
         // movement state
         Vec3f last_target;
@@ -115,6 +118,16 @@ private:
         bool standing = false;
         double last_seat_try_ms = -1e9;
         float distance = -1.f;
+        // look
+        std::vector<uint64_t> outfit;
+        uint16_t outfit_rev = 0;
+        bool has_outfit = false;
+        uint16_t dressed_rev = 0;
+        bool dressed = false;
+        int32_t dress_job = -1;
+        double dress_started_ms = 0;
+        double dress_retry_ms = 0;
+        int dress_failures = 0;
         // map marker
         int32_t blip = 0;
         double blip_retry_ms = 0;
@@ -150,6 +163,9 @@ private:
     void update_vehicle_spawn(IGame& game, NetVehicle& v, double now);
     void despawn_remote(IGame& game, Remote& r);
     void update_blip(IGame& game, Remote& r, Vec3f pos, double now);
+    void update_dress(IGame& game, Remote& r, double now);
+    void stop_dress(IGame& game, Remote& r);
+    void send_local_outfit(IGame& game, const LocalPlayer& me, double now);
     void remove_blip(IGame& game, Remote& r);
     void despawn_vehicle(IGame& game, NetVehicle& v);
     void clear_world(IGame* game);
@@ -188,6 +204,11 @@ private:
     bool world_from_server_ = false;
     std::deque<ChatLine> chat_;
     std::vector<NameTag> name_tags_;
+    std::vector<uint64_t> my_outfit_;          // last sent
+    std::vector<uint64_t> my_outfit_candidate_;
+    uint16_t my_outfit_rev_ = 0;
+    double next_outfit_read_ms_ = 0;
+    bool outfit_sent_ = false;
     uint64_t chosen_ped_model_ = 0;
     double now_ms_ = 0;
 };

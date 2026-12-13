@@ -41,6 +41,16 @@ Que se ve en pantalla
   - Los otros jugadores aparecen como un punto azul en el minimapa y en el mapa.
     Se apaga en el menu -> "Jugadores en el mapa".
 
+Tu personaje (ropa y apariencia)
+  - Lo que tenga puesto tu personaje (ropa, pelo, cabeza, cuerpo, tatuajes, accesorios)
+    se manda a los demas, y tu copia en sus pantallas se viste igual. Si te cambias
+    de ropa, a los pocos segundos se actualiza.
+  - Para cambiarte podes usar Modmee Character Editor (F5) o la ropa del juego.
+    Ojo: los ajustes finos de cara y cuerpo de Modmee (sliders) y la voz todavia
+    no se ven en los demas, solo las piezas.
+  - Todos tienen que tener la misma version de vimp (0.3.0 o mas nueva).
+  - Para probarlo solo: el bot se viste igual que vos. Si te cambias, escribi !ropa.
+
 Jugar en LAN (sin abrir puertos)
   - Si estan en la misma casa/red, o los dos usan Radmin VPN o Hamachi en la misma red:
     1. Uno aprieta F8 -> "Hostear partida (LAN)". Windows puede preguntar si deja usar la red

@@ -12,16 +12,18 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <algorithm>
 #include <variant>
 #include <vector>
 
 namespace vimp {
 
-inline constexpr uint16_t kProtocolVersion = 1;
+inline constexpr uint16_t kProtocolVersion = 2;
 inline constexpr uint16_t kDefaultPort = 7777;
 inline constexpr std::size_t kMaxNameLen = 24;
 inline constexpr std::size_t kMaxChatLen = 160;
 inline constexpr std::size_t kMaxPlayers = 32;
+inline constexpr std::size_t kMaxOutfitItems = 160;
 inline constexpr uint16_t kNoVehicle = 0;
 inline constexpr uint16_t kNoPlayer = 0;
 
@@ -61,6 +63,7 @@ enum class MsgType : uint8_t {
     Ping = 14,
     Pong = 15,
     PlayerPing = 16,
+    Appearance = 17,
 };
 
 // Movement flags carried in PlayerState::flags.
@@ -187,9 +190,20 @@ struct PlayerPing {
     uint16_t ping_ms = 0;
 };
 
+// The look of a player: the outfit items (clothes, hair, head, body...) the
+// game keeps for the player's ped, each as (variant << 32 | item hash), the form
+// MISC::_INSERT_OUTFIT_COLLECTION_ITEM takes. Client -> server with id 0; the
+// server relays it with the sender's id and gives the latest one to new players.
+struct Appearance {
+    uint16_t id = kNoPlayer;
+    uint16_t revision = 0;
+    uint64_t model = 0;                 // the player's ped model (informative)
+    std::vector<uint64_t> items;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoin, PlayerLeave, PlayerState,
                              VehicleClaim, VehicleSpawn, VehicleState, VehicleOwner, VehicleRemove,
-                             WorldState, Chat, Ping, Pong, PlayerPing>;
+                             WorldState, Chat, Ping, Pong, PlayerPing, Appearance>;
 
 // ---------------------------------------------------------------------------
 // Serialization
@@ -228,6 +242,7 @@ public:
     Reader(const uint8_t* data, std::size_t size) : p_(data), end_(data + size) {}
     bool ok() const { return ok_; }
     bool at_end() const { return p_ == end_; }
+    void fail() { ok_ = false; }
     uint8_t u8() { uint8_t v = 0; raw(&v, 1); return v; }
     int8_t i8() { return static_cast<int8_t>(u8()); }
     uint16_t u16() { uint16_t v = 0; raw(&v, 2); return v; }
@@ -442,6 +457,31 @@ inline void read_body(Reader& r, PlayerPing& m)
     m.ping_ms = r.u16();
 }
 
+inline void write_body(Writer& w, const Appearance& m)
+{
+    w.u16(m.id);
+    w.u16(m.revision);
+    w.u64(m.model);
+    const std::size_t n = std::min(m.items.size(), kMaxOutfitItems);
+    w.u16(static_cast<uint16_t>(n));
+    for (std::size_t i = 0; i < n; ++i)
+        w.u64(m.items[i]);
+}
+inline void read_body(Reader& r, Appearance& m)
+{
+    m.id = r.u16();
+    m.revision = r.u16();
+    m.model = r.u64();
+    const std::size_t n = r.u16();
+    if (n > kMaxOutfitItems) {
+        r.fail();
+        return;
+    }
+    m.items.resize(n);
+    for (auto& it : m.items)
+        it = r.u64();
+}
+
 template <class T> struct TypeOf;
 template <> struct TypeOf<Hello> { static constexpr MsgType v = MsgType::Hello; };
 template <> struct TypeOf<Welcome> { static constexpr MsgType v = MsgType::Welcome; };
@@ -459,6 +499,7 @@ template <> struct TypeOf<Chat> { static constexpr MsgType v = MsgType::Chat; };
 template <> struct TypeOf<Ping> { static constexpr MsgType v = MsgType::Ping; };
 template <> struct TypeOf<Pong> { static constexpr MsgType v = MsgType::Pong; };
 template <> struct TypeOf<PlayerPing> { static constexpr MsgType v = MsgType::PlayerPing; };
+template <> struct TypeOf<Appearance> { static constexpr MsgType v = MsgType::Appearance; };
 
 template <class T>
 std::optional<Message> read_as(Reader& r)
@@ -510,6 +551,7 @@ inline std::optional<Message> decode(const uint8_t* data, std::size_t size)
     case MsgType::Ping: return detail::read_as<Ping>(r);
     case MsgType::Pong: return detail::read_as<Pong>(r);
     case MsgType::PlayerPing: return detail::read_as<PlayerPing>(r);
+    case MsgType::Appearance: return detail::read_as<Appearance>(r);
     }
     return std::nullopt;
 }

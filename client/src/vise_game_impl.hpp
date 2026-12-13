@@ -57,6 +57,11 @@ public:
     void blip_move(int32_t blip, Vec3f pos) override;
     void blip_remove(int32_t& blip) override;
     void block_controls() override;
+    bool outfit_supported() override { return outfit_item_hash_ != 0 && outfit_load_hash_ != 0; }
+    std::optional<std::vector<uint64_t>> read_outfit(EntityRef ped) override;
+    int32_t outfit_begin(const std::vector<uint64_t>& items, int& refused) override;
+    int outfit_poll(int32_t job, EntityRef ped) override;
+    void outfit_end(int32_t job) override;
     // Blip look (from vimp.ini, so it can be tuned without a new build).
     void set_blip_look(uint32_t style, uint32_t colour, float scale)
     {
@@ -72,6 +77,15 @@ private:
     LogSink sink_;
     uint64_t create_ped_hash_ = 0;
     uint64_t create_vehicle_hash_ = 0;
+    uint64_t outfit_item_hash_ = 0;    // VISE::_GET_OUTFIT_COLLECTION_ITEM
+    uint64_t outfit_load_hash_ = 0;    // VISE::_LOAD_OUTFIT_COLLECTION
+    struct DressJob {
+        uint32_t collection = 0;
+        bool have_request = false;
+        vise::NativeHandle request{};
+    };
+    std::map<int32_t, DressJob> dress_jobs_;
+    int32_t next_dress_job_ = 1;
     bool resolved_ = false;
     uint32_t blip_style_ = 0x1857A152u;   // blip_style_objective (draws on 1.0.2.1)
     uint32_t blip_colour_ = 0x20D8288Eu;  // joaat("COLOR_BLUE")

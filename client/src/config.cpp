@@ -181,6 +181,10 @@ bool PluginConfig::load(const std::string& path)
             version = std::atoi(v.c_str());
         else if (k == "show_status")
             show_status = to_bool(v);
+        else if (k == "use_player_model")
+            use_player_model = to_bool(v);
+        else if (k == "sync_outfits")
+            sync_outfits = to_bool(v);
         else if (k == "map_blips")
             map_blips = to_bool(v);
         else if (k == "blip_style")
@@ -249,6 +253,10 @@ bool PluginConfig::save(const std::string& path) const
       << "name_tags=" << (name_tags ? 1 : 0) << "\n"
       << "; texto de estado arriba a la izquierda siempre visible (1/0). Con 0 aparece solo un rato.\n"
       << "show_status=" << (show_status ? 1 : 0) << "\n"
+      << "; mandar tu ropa/apariencia y vestir a las copias de los otros con la suya (1/0)\n"
+      << "sync_outfits=" << (sync_outfits ? 1 : 0) << "\n"
+      << "; experimental: las copias usan el mismo modelo que cada jugador (1/0)\n"
+      << "use_player_model=" << (use_player_model ? 1 : 0) << "\n"
       << "; otros jugadores como punto en el mapa (1/0), y como se ve el punto\n"
       << "map_blips=" << (map_blips ? 1 : 0) << "\n"
       << "blip_style=0x" << std::hex << blip_style << "\n"

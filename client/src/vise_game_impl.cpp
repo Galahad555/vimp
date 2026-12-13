@@ -89,8 +89,16 @@ void ViseGame::resolve_custom_natives()
     h = 0;
     if (host_.resolve_native_name("VISE::_CREATE_VEHICLE", &h) == VISE_OK)
         create_vehicle_hash_ = h;
+    h = 0;
+    if (host_.resolve_native_name("VISE::_GET_OUTFIT_COLLECTION_ITEM", &h) == VISE_OK)
+        outfit_item_hash_ = h;
+    h = 0;
+    if (host_.resolve_native_name("VISE::_LOAD_OUTFIT_COLLECTION", &h) == VISE_OK)
+        outfit_load_hash_ = h;
     log(LogLevel::Info, std::string("VISE::_CREATE_PED ") + (create_ped_hash_ ? "disponible" : "NO disponible") +
-                            ", VISE::_CREATE_VEHICLE " + (create_vehicle_hash_ ? "disponible" : "NO disponible"));
+                            ", VISE::_CREATE_VEHICLE " + (create_vehicle_hash_ ? "disponible" : "NO disponible") +
+                            ", ropa (_GET_OUTFIT_COLLECTION_ITEM / _LOAD_OUTFIT_COLLECTION) " +
+                            (outfit_item_hash_ && outfit_load_hash_ ? "disponible" : "NO disponible"));
 }
 
 bool ViseGame::ready()
@@ -506,6 +514,112 @@ struct BlockedHashes {
 };
 constexpr BlockedHashes kBlockedHashes{};
 } // namespace
+
+// ---------------------------------------------------------------------------
+// Outfits. Read: copy the ped's outfit into a collection and list it with
+// VISE::_GET_OUTFIT_COLLECTION_ITEM. Dress: fill a collection with the items,
+// VISE::_LOAD_OUTFIT_COLLECTION, wait for its appearance request to stream in,
+// then apply it to the ped (VISE docs, luau-cookbook "Dressing a Ped From an
+// Outfit Collection", tested by VISE in game 1.0.2.1).
+
+namespace {
+constexpr uint64_t kRequestOutfitCollection = 0xF3C87E2F9F2FF6B1ULL;   // () -> i32
+constexpr uint64_t kReleaseOutfitCollection = 0x8D7FC24751107432ULL;   // (i32) -> void
+constexpr uint64_t kCopyPedOutfitToCollection = 0xB50C7619AE6B8700ULL; // (ped, i32) -> b
+constexpr uint64_t kInsertOutfitCollectionItem = 0x702229C7017811F7ULL; // (i32, u64) -> b
+constexpr uint64_t kGetAppearanceOfOutfitCollection = 0xAFA09F8BEEEE7FB7ULL; // (i32) -> h
+constexpr uint64_t kHasOutfitRequestLoaded = 0xFCB8DFE9665755DBULL;    // (h) -> b
+constexpr uint64_t kApplyInventoryItemToPed = 0x33E80177B03DA5B6ULL;   // (ped, h, b) -> b
+constexpr uint32_t kOutfitStateBase = 0x44E21C90u;                     // joaat("base")
+
+bool collection_valid(uint32_t c) { return (c & 0xFFFFu) != 0xFFFFu && c != 0; }
+} // namespace
+
+std::optional<std::vector<uint64_t>> ViseGame::read_outfit(EntityRef ped)
+{
+    if (!outfit_supported() || !ped.valid())
+        return std::nullopt;
+    const uint32_t coll = static_cast<uint32_t>(inv_.call<int32_t>(kRequestOutfitCollection));
+    if (!collection_valid(coll)) {
+        warn_once("outfit_read", "no hay colecciones de ropa libres para leer la ropa del jugador");
+        return std::nullopt;
+    }
+    std::vector<uint64_t> items;
+    if (inv_.call<bool>(kCopyPedOutfitToCollection, H(ped), static_cast<int32_t>(coll))) {
+        for (int32_t i = 0; i < static_cast<int32_t>(kMaxOutfitItems); ++i) {
+            const uint64_t it = inv_.call<uint64_t>(outfit_item_hash_, static_cast<int32_t>(coll), i);
+            if (it == 0)
+                break;
+            items.push_back(it);
+        }
+    } else {
+        warn_once("outfit_copy", "_COPY_PED_OUTFIT_TO_COLLECTION fallo con el jugador");
+    }
+    inv_.call<void>(kReleaseOutfitCollection, static_cast<int32_t>(coll));
+    if (items.empty())
+        return std::nullopt;
+    return items;
+}
+
+int32_t ViseGame::outfit_begin(const std::vector<uint64_t>& items, int& refused)
+{
+    refused = 0;
+    if (!outfit_supported() || items.empty())
+        return -1;
+    const uint32_t coll = static_cast<uint32_t>(inv_.call<int32_t>(kRequestOutfitCollection));
+    if (!collection_valid(coll))
+        return -1;
+    const auto c = static_cast<int32_t>(coll);
+    int taken = 0;
+    for (const uint64_t it : items) {
+        const uint32_t item = static_cast<uint32_t>(it);
+        // As sent; then with the base state; then with none (Modmee does the same).
+        if (inv_.call<bool>(kInsertOutfitCollectionItem, c, it) ||
+            inv_.call<bool>(kInsertOutfitCollectionItem, c, (static_cast<uint64_t>(kOutfitStateBase) << 32) | item) ||
+            inv_.call<bool>(kInsertOutfitCollectionItem, c, static_cast<uint64_t>(item)))
+            ++taken;
+        else
+            ++refused;
+    }
+    // Missing body or head pieces would leave the copy half dressed; only go on
+    // when most of the look went in.
+    if (taken == 0 || refused * 4 > static_cast<int>(items.size())) {
+        inv_.call<void>(kReleaseOutfitCollection, c);
+        return -1;
+    }
+    if (!inv_.call<bool>(outfit_load_hash_, c)) {
+        warn_once("outfit_load", "VISE::_LOAD_OUTFIT_COLLECTION no acepto la ropa");
+        inv_.call<void>(kReleaseOutfitCollection, c);
+        return -1;
+    }
+    const int32_t job = next_dress_job_++;
+    dress_jobs_[job] = DressJob{coll, false, {}};
+    return job;
+}
+
+int ViseGame::outfit_poll(int32_t job, EntityRef ped)
+{
+    auto it = dress_jobs_.find(job);
+    if (it == dress_jobs_.end() || !ped.valid())
+        return -1;
+    DressJob& d = it->second;
+    if (!d.have_request) {
+        d.request = inv_.call<NativeHandle>(kGetAppearanceOfOutfitCollection, static_cast<int32_t>(d.collection));
+        d.have_request = true;
+    }
+    if (!inv_.call<bool>(kHasOutfitRequestLoaded, d.request))
+        return 0;
+    return inv_.call<bool>(kApplyInventoryItemToPed, H(ped), d.request, false) ? 1 : -1;
+}
+
+void ViseGame::outfit_end(int32_t job)
+{
+    auto it = dress_jobs_.find(job);
+    if (it == dress_jobs_.end())
+        return;
+    inv_.call<void>(kReleaseOutfitCollection, static_cast<int32_t>(it->second.collection));
+    dress_jobs_.erase(it);
+}
 
 int32_t ViseGame::blip_create(Vec3f pos)
 {

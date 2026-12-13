@@ -81,7 +81,7 @@ static void test_proto()
         VehicleSpawn{5, 1, 9, 0xBF0A70C52349C98FULL, {1, 2, 3}, {0, 0, 1}},
         VehicleState{5, 99, {1, 2, 3}, {0.1f, 0.2f, 0.3f}, {10, 0, 0}, {0, 0, 0.5f}, 0.3f, 1, 90},
         VehicleOwner{5, 2}, VehicleRemove{5}, WorldState{18, 30, 0xAAAA, 0xBBBB, 0.5f}, Chat{1, "hola che"},
-        Ping{5}, Pong{5}, PlayerPing{1, 33}};
+        Ping{5}, Pong{5}, PlayerPing{1, 33}, Appearance{2, 7, 0x1234, {0x44E21C9003B49E0Full, 0x1E2F08344EFA7DCEull}}};
     for (const auto& m : all) {
         auto enc = encode(m);
         auto dec = decode(enc);
@@ -394,6 +394,26 @@ static void test_session(uint16_t port, bool verbose)
         return false;
     }));
     CHECK(!rig.b.name_tags().empty());
+
+    // --- Looks: A changes clothes; B's copy of A ends up wearing the same pieces.
+    {
+        std::vector<uint64_t> look = {0x44E21C90000000A1ull, 0x44E21C90000000B2ull, 0x00000000000000C3ull};
+        rig.ga.ents[rig.ga.player_id].outfit = look;
+        std::sort(look.begin(), look.end());
+        auto copy_dressed = [&] {
+            for (auto id : rig.gb.peds_with_model(placeholder)) {
+                auto o = rig.gb.ents[id].outfit;
+                std::sort(o.begin(), o.end());
+                if (o == look)
+                    return true;
+            }
+            return false;
+        };
+        CHECK(rig.wait(9000, copy_dressed));
+        std::printf("  ropa: la copia de A en B quedo con %zu piezas\n", look.size());
+        // B's own look is read and sent too, but B has none set: nothing to dress.
+        CHECK(rig.ga.jobs.empty());
+    }
 
     // --- Map dots: each sees the other as one blip near the other's position.
     CHECK(rig.ga.blips.size() == 1 && rig.gb.blips.size() == 1);

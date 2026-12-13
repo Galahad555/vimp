@@ -40,6 +40,8 @@ struct PluginConfig {
     bool debug_overlay = false;         // H1: show the local player's numbers on screen
     bool show_status = false;           // keep the status line at the top on all the time
     bool map_blips = true;              // other players as dots on the map
+    bool sync_outfits = true;           // send my look, dress the others' copies in theirs
+    bool use_player_model = false;      // copies use each player's own model (experimental)
     uint32_t blip_style = 0x1857A152u;  // blip_style_objective
     uint32_t blip_colour = 0x20D8288Eu; // COLOR_BLUE
     float blip_scale = 0.9f;

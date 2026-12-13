@@ -269,6 +269,14 @@ void Server::on_message(PlayerSlot& from, const Message& msg)
         handle_chat(from, *m);
     else if (auto* m = std::get_if<Ping>(&msg))
         send_to(from.peer, Pong{m->time_ms});
+    else if (auto* m = std::get_if<Appearance>(&msg)) {
+        Appearance a = *m;
+        a.id = from.id;
+        if (a.items.size() > kMaxOutfitItems)
+            a.items.resize(kMaxOutfitItems);
+        from.appearance = a;
+        broadcast(a, from.id);
+    }
 }
 
 void Server::handle_hello(PlayerSlot& from, const Hello& m)
@@ -311,6 +319,8 @@ void Server::handle_hello(PlayerSlot& from, const Hello& m)
         send_to(from.peer, PlayerJoin{id, p.name});
         if (p.last_state)
             send_to(from.peer, *p.last_state);
+        if (p.appearance)
+            send_to(from.peer, *p.appearance);
     }
     for (const auto& [id, v] : vehicles_)
         send_to(from.peer, VehicleSpawn{v.net_id, v.owner, 0, v.model, v.pos, v.rot});

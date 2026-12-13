@@ -30,6 +30,7 @@ public:
         int seat = -2;
         bool remote_setup = false;
         bool scripted = false;
+        std::vector<uint64_t> outfit;
     };
 
     std::string tag;
@@ -286,6 +287,45 @@ public:
         blip = 0;
     }
     void block_controls() override { ++blocked_frames; }
+
+    // Outfits: a job takes three polls to "stream in"; items with a zero hash are refused.
+    bool outfit_supported() override { return true; }
+    std::optional<std::vector<uint64_t>> read_outfit(EntityRef ped) override
+    {
+        auto it = ents.find(id_of(ped));
+        if (it == ents.end())
+            return std::nullopt;
+        return it->second.outfit;
+    }
+    int32_t outfit_begin(const std::vector<uint64_t>& items, int& refused) override
+    {
+        refused = 0;
+        std::vector<uint64_t> ok;
+        for (auto i : items)
+            if (static_cast<uint32_t>(i) != 0)
+                ok.push_back(i);
+            else
+                ++refused;
+        const int32_t id = next_job++;
+        jobs[id] = {ok, 0};
+        return id;
+    }
+    int outfit_poll(int32_t job, EntityRef ped) override
+    {
+        auto it = jobs.find(job);
+        if (it == jobs.end())
+            return -1;
+        if (++it->second.second < 3)
+            return 0;
+        auto e = ents.find(id_of(ped));
+        if (e == ents.end())
+            return -1;
+        e->second.outfit = it->second.first;
+        return 1;
+    }
+    void outfit_end(int32_t job) override { jobs.erase(job); }
+    std::map<int32_t, std::pair<std::vector<uint64_t>, int>> jobs;
+    int32_t next_job = 1;
     std::map<int32_t, Vec3f> blips;
     int32_t next_blip = 1;
     int blocked_frames = 0;
