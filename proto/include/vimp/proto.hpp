@@ -18,12 +18,13 @@
 
 namespace vimp {
 
-inline constexpr uint16_t kProtocolVersion = 2;
+inline constexpr uint16_t kProtocolVersion = 3;
 inline constexpr uint16_t kDefaultPort = 7777;
 inline constexpr std::size_t kMaxNameLen = 24;
 inline constexpr std::size_t kMaxChatLen = 160;
 inline constexpr std::size_t kMaxPlayers = 32;
 inline constexpr std::size_t kMaxOutfitItems = 160;
+inline constexpr std::size_t kMaxBodyText = 32 * 1024;
 inline constexpr uint16_t kNoVehicle = 0;
 inline constexpr uint16_t kNoPlayer = 0;
 
@@ -64,6 +65,7 @@ enum class MsgType : uint8_t {
     Pong = 15,
     PlayerPing = 16,
     Appearance = 17,
+    Body = 18,
 };
 
 // Movement flags carried in PlayerState::flags.
@@ -201,9 +203,17 @@ struct Appearance {
     std::vector<uint64_t> items;
 };
 
+// The body made in Modmee (size, skin tone, body sliders) as Modmee's own text
+// lines. Relayed like Appearance. Empty text = the game's own body.
+struct Body {
+    uint16_t id = kNoPlayer;
+    uint16_t revision = 0;
+    std::string text;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoin, PlayerLeave, PlayerState,
                              VehicleClaim, VehicleSpawn, VehicleState, VehicleOwner, VehicleRemove,
-                             WorldState, Chat, Ping, Pong, PlayerPing, Appearance>;
+                             WorldState, Chat, Ping, Pong, PlayerPing, Appearance, Body>;
 
 // ---------------------------------------------------------------------------
 // Serialization
@@ -222,6 +232,13 @@ public:
         if (s.size() > max_len)
             s = s.substr(0, max_len);
         u8(static_cast<uint8_t>(s.size()));
+        raw(s.data(), s.size());
+    }
+    void lstr(std::string_view s, std::size_t max_len)
+    {
+        if (s.size() > max_len)
+            s = s.substr(0, max_len);
+        u16(static_cast<uint16_t>(s.size()));
         raw(s.data(), s.size());
     }
     const std::vector<uint8_t>& data() const { return buf_; }
@@ -253,6 +270,18 @@ public:
     std::string str(std::size_t max_len)
     {
         const std::size_t n = u8();
+        if (n > max_len || static_cast<std::size_t>(end_ - p_) < n) {
+            ok_ = false;
+            return {};
+        }
+        std::string s(reinterpret_cast<const char*>(p_), n);
+        p_ += n;
+        return s;
+    }
+
+    std::string lstr(std::size_t max_len)
+    {
+        const std::size_t n = u16();
         if (n > max_len || static_cast<std::size_t>(end_ - p_) < n) {
             ok_ = false;
             return {};
@@ -482,6 +511,19 @@ inline void read_body(Reader& r, Appearance& m)
         it = r.u64();
 }
 
+inline void write_body(Writer& w, const Body& m)
+{
+    w.u16(m.id);
+    w.u16(m.revision);
+    w.lstr(m.text, kMaxBodyText);
+}
+inline void read_body(Reader& r, Body& m)
+{
+    m.id = r.u16();
+    m.revision = r.u16();
+    m.text = r.lstr(kMaxBodyText);
+}
+
 template <class T> struct TypeOf;
 template <> struct TypeOf<Hello> { static constexpr MsgType v = MsgType::Hello; };
 template <> struct TypeOf<Welcome> { static constexpr MsgType v = MsgType::Welcome; };
@@ -500,6 +542,7 @@ template <> struct TypeOf<Ping> { static constexpr MsgType v = MsgType::Ping; };
 template <> struct TypeOf<Pong> { static constexpr MsgType v = MsgType::Pong; };
 template <> struct TypeOf<PlayerPing> { static constexpr MsgType v = MsgType::PlayerPing; };
 template <> struct TypeOf<Appearance> { static constexpr MsgType v = MsgType::Appearance; };
+template <> struct TypeOf<Body> { static constexpr MsgType v = MsgType::Body; };
 
 template <class T>
 std::optional<Message> read_as(Reader& r)
@@ -552,6 +595,7 @@ inline std::optional<Message> decode(const uint8_t* data, std::size_t size)
     case MsgType::Pong: return detail::read_as<Pong>(r);
     case MsgType::PlayerPing: return detail::read_as<PlayerPing>(r);
     case MsgType::Appearance: return detail::read_as<Appearance>(r);
+    case MsgType::Body: return detail::read_as<Body>(r);
     }
     return std::nullopt;
 }

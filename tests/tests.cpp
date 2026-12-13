@@ -81,7 +81,7 @@ static void test_proto()
         VehicleSpawn{5, 1, 9, 0xBF0A70C52349C98FULL, {1, 2, 3}, {0, 0, 1}},
         VehicleState{5, 99, {1, 2, 3}, {0.1f, 0.2f, 0.3f}, {10, 0, 0}, {0, 0, 0.5f}, 0.3f, 1, 90},
         VehicleOwner{5, 2}, VehicleRemove{5}, WorldState{18, 30, 0xAAAA, 0xBBBB, 0.5f}, Chat{1, "hola che"},
-        Ping{5}, Pong{5}, PlayerPing{1, 33}, Appearance{2, 7, 0x1234, {0x44E21C9003B49E0Full, 0x1E2F08344EFA7DCEull}}};
+        Ping{5}, Pong{5}, PlayerPing{1, 33}, Appearance{2, 7, 0x1234, {0x44E21C9003B49E0Full, 0x1E2F08344EFA7DCEull}}, Body{2, 3, "size 1.1000\nctl 0000abcd 0.5000\n"}};
     for (const auto& m : all) {
         auto enc = encode(m);
         auto dec = decode(enc);
@@ -277,6 +277,7 @@ static void test_session(uint16_t port, bool verbose)
     ca.name = "Ana";
     SessionConfig cb;
     cb.name = "Beto";
+    ca.copy_models = cb.copy_models = {ca.remote_ped_model};
     Rig rig(ca, cb);
     rig.ga.verbose = rig.gb.verbose = verbose;
     const uint64_t placeholder = ca.remote_ped_model;
@@ -415,6 +416,11 @@ static void test_session(uint16_t port, bool verbose)
         CHECK(rig.ga.jobs.empty());
     }
 
+    // --- Bodies (Modmee): A's body reaches B and goes on the model of A's copy.
+    rig.ga.body = std::string("size 1.1000\nskin 20\nctl 0000abcd 0.5000\n");
+    CHECK(rig.wait(8000, [&] { return rig.gb.model_bodies.count(placeholder) && rig.gb.model_bodies[placeholder] == *rig.ga.body; }));
+    std::printf("  cuerpo: B puso el cuerpo de A en el modelo de su copia\n");
+
     // --- Map dots: each sees the other as one blip near the other's position.
     CHECK(rig.ga.blips.size() == 1 && rig.gb.blips.size() == 1);
     if (rig.gb.blips.size() == 1) {
@@ -430,6 +436,7 @@ static void test_session(uint16_t port, bool verbose)
     CHECK(rig.gb.peds_with_model(placeholder).empty());
     CHECK(rig.gb.ents.count(replica_id) == 1);
     CHECK(rig.gb.blips.empty());
+    CHECK(rig.gb.model_bodies.empty());   // A left: its body came off
     CHECK(rig.ga.blips.empty());
     // A cleaned its own world: no copies left behind.
     CHECK(rig.ga.peds_with_model(placeholder).empty());

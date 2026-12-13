@@ -324,6 +324,16 @@ public:
         return 1;
     }
     void outfit_end(int32_t job) override { jobs.erase(job); }
+
+    std::optional<std::string> body;   // nullopt = no Modmee
+    std::map<uint64_t, std::string> model_bodies;
+    std::optional<std::string> read_body() override { return body; }
+    bool set_model_body(uint64_t model, const std::string& text) override
+    {
+        model_bodies[model] = text;
+        return true;
+    }
+    void clear_model_body(uint64_t model) override { model_bodies.erase(model); }
     std::map<int32_t, std::pair<std::vector<uint64_t>, int>> jobs;
     int32_t next_job = 1;
     std::map<int32_t, Vec3f> blips;

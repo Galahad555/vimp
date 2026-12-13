@@ -68,6 +68,7 @@ private:
         std::string name;
         std::optional<PlayerState> last_state;
         std::optional<Appearance> appearance;
+        std::optional<Body> body;
         uint32_t last_state_ms = 0;
         uint32_t connected_ms = 0;
     };

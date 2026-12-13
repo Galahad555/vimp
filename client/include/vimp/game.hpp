@@ -116,6 +116,13 @@ public:
     virtual int outfit_poll(int32_t job, EntityRef ped) = 0;
     virtual void outfit_end(int32_t job) = 0;
 
+    // Body made in Modmee (needs the vimp build of Modmee). read_body: nullopt when
+    // Modmee is not there. set_model_body puts a body on every ped of a model for
+    // ~15 s (call again to keep it); clear takes it off.
+    virtual std::optional<std::string> read_body() = 0;
+    virtual bool set_model_body(uint64_t model, const std::string& text) = 0;
+    virtual void clear_model_body(uint64_t model) = 0;
+
     // Keeps the player from acting this frame (call every tick while our UI takes the keys).
     virtual void block_controls() = 0;
 

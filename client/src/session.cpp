@@ -234,6 +234,7 @@ void Session::tick(IGame& game, double now)
     timed("vehiculo propio", [&] { manage_local_vehicle(game, me, now); });
     timed("enviar estado", [&] { send_local_state(game, me, now); });
     timed("leer ropa", [&] { send_local_outfit(game, me, now); });
+    timed("leer cuerpo", [&] { send_local_body(game, now); });
     timed("vehiculos", [&] { update_vehicles(game, me, now); });
     timed("jugadores", [&] { update_remotes(game, me, now); });
     timed("mundo", [&] { sync_world(game, now); });
@@ -282,6 +283,7 @@ void Session::handle_events(IGame& game, double now)
             state_ = SessionState::Online;
             reconnect_attempts_ = 0;
             outfit_sent_ = false;          // the (new) server needs my look again
+            body_sent_ = false;
             next_outfit_read_ms_ = 0;
             last_error_.clear();
             add_chat("", (was_reconnect ? "Reconectado a " : "Conectado a ") + server_name_, now);
@@ -349,6 +351,13 @@ void Session::on_message(IGame& game, const Message& msg, double now)
             log(game, LogLevel::Info,
                 "ropa de " + r.name + ": " + std::to_string(m->items.size()) + " piezas (version " +
                     std::to_string(m->revision) + ")");
+        }
+    } else if (auto* m = std::get_if<Body>(&msg)) {
+        auto it = remotes_.find(m->id);
+        if (it != remotes_.end()) {
+            it->second.body = m->text;
+            it->second.body_next_ms = 0;
+            log(game, LogLevel::Info, "cuerpo de " + it->second.name + " recibido (" + std::to_string(m->text.size()) + " bytes)");
         }
     } else if (auto* m = std::get_if<PlayerPing>(&msg)) {
         auto it = remotes_.find(m->id);
@@ -686,6 +695,7 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
         }
         update_remote_motion(game, r, *sample, now);
         update_dress(game, r, now);
+        update_body(game, r, now);
     }
 }
 
@@ -716,6 +726,8 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         r.model = 0;
         if (cfg_.use_player_model && s.model != 0 && r.player_model_failures < 2 && game.model_valid(s.model))
             r.model = s.model;
+        if (r.model == 0)
+            r.model = copy_model_for(game, r.id, r.spawn_failures);
         if (r.model == 0)
             r.model = pick_ped_model(game);
         if (r.model == 0) {
@@ -835,6 +847,7 @@ void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s,
 void Session::despawn_remote(IGame& game, Remote& r)
 {
     stop_dress(game, r);
+    clear_body(game, r);
     r.dressed = false;
     if (r.ped.valid() && game.entity_exists(r.ped)) {
         if (game.ped_vehicle(r.ped).valid())
@@ -843,6 +856,62 @@ void Session::despawn_remote(IGame& game, Remote& r)
     }
     r.ped = {};
     r.spawn = Remote::Spawn::None;
+}
+
+// ---------------------------------------------------------------------------
+// Bodies (Modmee)
+
+uint64_t Session::copy_model_for(IGame& game, uint16_t id, int failures)
+{
+    if (cfg_.copy_models.empty() || failures >= 2)   // that model would not spawn: the usual one instead
+        return 0;
+    const uint64_t m = cfg_.copy_models[static_cast<std::size_t>(id) % cfg_.copy_models.size()];
+    return game.model_valid(m) ? m : 0;
+}
+
+void Session::send_local_body(IGame& game, double now)
+{
+    if (!cfg_.sync_bodies || now < next_body_read_ms_)
+        return;
+    next_body_read_ms_ = now + 2000;
+    auto text = game.read_body();
+    if (!modmee_logged_) {
+        modmee_logged_ = true;
+        log(game, LogLevel::Info, text ? "Modmee para vimp encontrado: el cuerpo se sincroniza"
+                                       : "Modmee para vimp no esta: solo se sincroniza la ropa");
+    }
+    if (!text)
+        return;
+    if (*text != my_body_candidate_) {   // two reads in a row must agree (a slider being dragged)
+        my_body_candidate_ = *text;
+        next_body_read_ms_ = now + 700;
+        return;
+    }
+    if (body_sent_ && *text == my_body_)
+        return;
+    my_body_ = *text;
+    body_sent_ = true;
+    net_->send(Body{kNoPlayer, ++my_body_rev_, my_body_});
+    log(game, LogLevel::Info, "mi cuerpo enviado (" + std::to_string(my_body_.size()) + " bytes)");
+}
+
+void Session::update_body(IGame& game, Remote& r, double now)
+{
+    if (!cfg_.sync_bodies || r.body.empty() || r.spawn != Remote::Spawn::Ready || !r.ped.valid() || now < r.body_next_ms)
+        return;
+    r.body_next_ms = now + 5000;   // Modmee keeps it 15 s per call
+    if (r.body_model && r.body_model != r.model)
+        game.clear_model_body(r.body_model);
+    if (game.set_model_body(r.model, r.body))
+        r.body_model = r.model;
+}
+
+void Session::clear_body(IGame& game, Remote& r)
+{
+    if (r.body_model)
+        game.clear_model_body(r.body_model);
+    r.body_model = 0;
+    r.body_next_ms = 0;
 }
 
 // ---------------------------------------------------------------------------

@@ -35,6 +35,12 @@ struct SessionConfig {
     bool map_blips = true;          // other players as dots on the map / minimap
     bool sync_outfits = true;       // send my look and dress the others' copies in theirs
     bool use_player_model = false;  // build each copy from that player's own model (experimental)
+    bool sync_bodies = true;        // Modmee bodies (size, skin, sliders)
+    // One model per player for the copies, so a body put on "every ped of a model"
+    // (Modmee) lands on one player's copy only. Rare adult models.
+    std::vector<uint64_t> copy_models = {0x6CDD53B4F85A54FCULL /* navy pilot */, 0xA5624D7F943BF2D0ULL /* park ranger */,
+                                         0xBE4BEFBBA7BE8A4DULL /* coast guard */, 0x49CBEA11ECC603FCULL /* firefighter */,
+                                         0x903978ED51A7B94AULL /* EMT */, 0xE30935864A8FDB5AULL /* armored SWAT */};
     std::string mod_version = VIMP_SESSION_VERSION;
 };
 
@@ -121,6 +127,10 @@ private:
         bool standing = false;
         double last_seat_try_ms = -1e9;
         float distance = -1.f;
+        // body (Modmee)
+        std::string body;
+        uint64_t body_model = 0;      // model it was put on
+        double body_next_ms = 0;
         // look
         std::vector<uint64_t> outfit;
         uint16_t outfit_rev = 0;
@@ -171,6 +181,10 @@ private:
     void update_dress(IGame& game, Remote& r, double now);
     void stop_dress(IGame& game, Remote& r);
     void send_local_outfit(IGame& game, const LocalPlayer& me, double now);
+    void send_local_body(IGame& game, double now);
+    void update_body(IGame& game, Remote& r, double now);
+    void clear_body(IGame& game, Remote& r);
+    uint64_t copy_model_for(IGame& game, uint16_t id, int failures);
     void remove_blip(IGame& game, Remote& r);
     void despawn_vehicle(IGame& game, NetVehicle& v);
     void clear_world(IGame* game);
@@ -219,6 +233,12 @@ private:
     void perf_add(const char* what, double ms);
     bool blips_disabled_slow_ = false;
     double outfit_read_interval_ms_ = 2000;
+    std::string my_body_;
+    std::string my_body_candidate_;
+    bool body_sent_ = false;
+    uint16_t my_body_rev_ = 0;
+    double next_body_read_ms_ = 0;
+    bool modmee_logged_ = false;
     std::vector<uint64_t> my_outfit_;          // last sent
     std::vector<uint64_t> my_outfit_candidate_;
     uint16_t my_outfit_rev_ = 0;

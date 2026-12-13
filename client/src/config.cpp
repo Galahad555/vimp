@@ -181,6 +181,8 @@ bool PluginConfig::load(const std::string& path)
             version = std::atoi(v.c_str());
         else if (k == "show_status")
             show_status = to_bool(v);
+        else if (k == "sync_bodies")
+            sync_bodies = to_bool(v);
         else if (k == "use_player_model")
             use_player_model = to_bool(v);
         else if (k == "sync_outfits")
@@ -255,6 +257,8 @@ bool PluginConfig::save(const std::string& path) const
       << "show_status=" << (show_status ? 1 : 0) << "\n"
       << "; mandar tu ropa/apariencia y vestir a las copias de los otros con la suya (1/0)\n"
       << "sync_outfits=" << (sync_outfits ? 1 : 0) << "\n"
+      << "; cuerpo de Modmee (tamano, piel, sliders); necesita Modmee para vimp (1/0)\n"
+      << "sync_bodies=" << (sync_bodies ? 1 : 0) << "\n"
       << "; experimental: las copias usan el mismo modelo que cada jugador (1/0)\n"
       << "use_player_model=" << (use_player_model ? 1 : 0) << "\n"
       << "; otros jugadores como punto en el mapa (1/0), y como se ve el punto\n"

@@ -276,6 +276,11 @@ void Server::on_message(PlayerSlot& from, const Message& msg)
             a.items.resize(kMaxOutfitItems);
         from.appearance = a;
         broadcast(a, from.id);
+    } else if (auto* m = std::get_if<Body>(&msg)) {
+        Body b = *m;
+        b.id = from.id;
+        from.body = b;
+        broadcast(b, from.id);
     }
 }
 
@@ -321,6 +326,8 @@ void Server::handle_hello(PlayerSlot& from, const Hello& m)
             send_to(from.peer, *p.last_state);
         if (p.appearance)
             send_to(from.peer, *p.appearance);
+        if (p.body)
+            send_to(from.peer, *p.body);
     }
     for (const auto& [id, v] : vehicles_)
         send_to(from.peer, VehicleSpawn{v.net_id, v.owner, 0, v.model, v.pos, v.rot});

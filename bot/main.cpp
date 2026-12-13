@@ -150,6 +150,8 @@ int main(int argc, char** argv)
 
     auto say = [&](const std::string& s) { client.send(vimp::Chat{0, s}); };
     std::map<uint16_t, vimp::Appearance> looks;
+    std::map<uint16_t, vimp::Body> bodies;
+    uint16_t body_rev = 0;
     uint16_t look_of = vimp::kNoPlayer;   // whose look the bot wears
     uint16_t look_rev = 0;
     auto wear = [&](uint16_t from) {
@@ -162,6 +164,8 @@ int main(int argc, char** argv)
         a.revision = ++look_rev;
         client.send(a);
         std::printf("me visto como %s (%zu piezas)\n", names[from].c_str(), a.items.size());
+        if (auto b = bodies.find(from); b != bodies.end())
+            client.send(vimp::Body{vimp::kNoPlayer, ++body_rev, b->second.text});
         return true;
     };
 
@@ -197,6 +201,12 @@ int main(int argc, char** argv)
                 looks[ap->id] = *ap;
                 if (look_of == vimp::kNoPlayer || look_of == ap->id)
                     wear(ap->id);
+            } else if (auto* bd = std::get_if<vimp::Body>(&ev.msg)) {
+                bodies[bd->id] = *bd;
+                if (look_of == vimp::kNoPlayer || look_of == bd->id) {
+                    client.send(vimp::Body{vimp::kNoPlayer, ++body_rev, bd->text});
+                    std::printf("copio el cuerpo de %s\n", names[bd->id].c_str());
+                }
             } else if (auto* c = std::get_if<vimp::Chat>(&ev.msg)) {
                 std::printf("[chat] %s: %s\n", c->from ? names[c->from].c_str() : "servidor", c->text.c_str());
                 if (c->from == my_id)

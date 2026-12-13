@@ -1,5 +1,13 @@
 #include "vise_game_impl.hpp"
 
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#  include <psapi.h>
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -619,6 +627,68 @@ void ViseGame::outfit_end(int32_t job)
         return;
     inv_.call<void>(kReleaseOutfitCollection, static_cast<int32_t>(it->second.collection));
     dress_jobs_.erase(it);
+}
+
+// ---------------------------------------------------------------------------
+// Modmee (the vimp build): its core DLL exports modmee_ext. The core is loaded
+// from a copy with a changing name (live_<n>.dll) and can be swapped while the
+// game runs, so it is looked up again on every use.
+
+namespace {
+struct ModmeeExtV1 {
+    uint32_t size, version;
+    uint32_t (*get_player_body)(char* out, uint32_t cap);
+    int32_t (*set_model_body)(uint64_t model, const char* text, uint32_t len);
+    void (*clear_model_body)(uint64_t model);
+};
+
+const ModmeeExtV1* find_modmee()
+{
+#ifdef _WIN32
+    HMODULE mods[1024];
+    DWORD needed = 0;
+    if (!EnumProcessModules(GetCurrentProcess(), mods, sizeof(mods), &needed))
+        return nullptr;
+    const DWORD n = std::min<DWORD>(needed / sizeof(HMODULE), 1024);
+    using GetFn = const ModmeeExtV1* (*)();
+    for (DWORD i = 0; i < n; ++i) {
+        if (auto get = reinterpret_cast<GetFn>(reinterpret_cast<void*>(GetProcAddress(mods[i], "modmee_ext")))) {
+            const ModmeeExtV1* e = get();
+            if (e && e->version >= 1 && e->size >= sizeof(ModmeeExtV1) && e->get_player_body && e->set_model_body &&
+                e->clear_model_body)
+                return e;
+        }
+    }
+#endif
+    return nullptr;
+}
+} // namespace
+
+std::optional<std::string> ViseGame::read_body()
+{
+    const ModmeeExtV1* e = find_modmee();
+    if (!e)
+        return std::nullopt;
+    std::string text(4096, '\0');
+    uint32_t n = e->get_player_body(text.data(), static_cast<uint32_t>(text.size()));
+    if (n >= text.size() && n < kMaxBodyText) {
+        text.assign(n + 1, '\0');
+        n = e->get_player_body(text.data(), static_cast<uint32_t>(text.size()));
+    }
+    text.resize(std::min<std::size_t>(n, text.size() - 1));
+    return text;
+}
+
+bool ViseGame::set_model_body(uint64_t model, const std::string& text)
+{
+    const ModmeeExtV1* e = find_modmee();
+    return e && e->set_model_body(model, text.data(), static_cast<uint32_t>(text.size())) == 0;
+}
+
+void ViseGame::clear_model_body(uint64_t model)
+{
+    if (const ModmeeExtV1* e = find_modmee())
+        e->clear_model_body(model);
 }
 
 int32_t ViseGame::blip_create(Vec3f pos)

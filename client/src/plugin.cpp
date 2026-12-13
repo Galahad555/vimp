@@ -749,6 +749,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         sc.map_blips = g->cfg.map_blips;
         sc.sync_outfits = g->cfg.sync_outfits;
         sc.use_player_model = g->cfg.use_player_model;
+        sc.sync_bodies = g->cfg.sync_bodies;
         g->game->set_blip_look(g->cfg.blip_style, g->cfg.blip_colour, g->cfg.blip_scale);
         g->log(LogLevel::Info, "bloqueo de teclado para el juego: " + g->key_guard.install());
         g->session = std::make_unique<Session>(sc);

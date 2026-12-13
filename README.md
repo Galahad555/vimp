@@ -63,3 +63,10 @@ vimp-bot --host 127.0.0.1 --mode run
 - Armas y daño no se sincronizan todavía.
 
 Licencia MIT.
+
+## Modmee
+
+El cuerpo hecho en Modmee se sincroniza con [Modmee para vimp](https://github.com/Galahad555/modmee-vimp), un fork de
+[Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) (GPL-3.0) que agrega una interfaz para
+otros mods (`modmee_ext`). vimp solo la llama en tiempo de ejecucion: no incluye codigo de Modmee. Modmee incluye
+trabajo de KLVS and Z-ROX.

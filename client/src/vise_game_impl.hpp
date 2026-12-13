@@ -62,6 +62,9 @@ public:
     int32_t outfit_begin(const std::vector<uint64_t>& items, int& refused) override;
     int outfit_poll(int32_t job, EntityRef ped) override;
     void outfit_end(int32_t job) override;
+    std::optional<std::string> read_body() override;
+    bool set_model_body(uint64_t model, const std::string& text) override;
+    void clear_model_body(uint64_t model) override;
     // Blip look (from vimp.ini, so it can be tuned without a new build).
     void set_blip_look(uint32_t style, uint32_t colour, float scale)
     {
