@@ -72,8 +72,10 @@ Jugar en LAN (sin abrir puertos)
 Probar solo, con un bot
   1. En el juego: F8 -> "Hostear partida (LAN)".
   2. Abri "Probar-con-bot.cmd". El bot te sigue por tu mismo camino, unos 2 segundos
-     atras: si caminas camina, si corres corre, si te subis a un auto maneja otro auto
-     igual detras tuyo.
+     atras: si caminas camina, si corres corre, si te subis a un auto (manejando o de
+     acompanante) aparece con su propio auto donde subiste, cuando ya te fuiste, y
+     maneja detras tuyo. Nunca se acerca a menos de 3 m a pie u 8 m en auto: si te
+     quedas quieto, espera. Si te bajas, deja su auto estacionado y sigue a pie.
   3. En el chat del juego: !seguime lo vuelve a poner a seguirte; !caminar, !correr o
      !manejar lo ponen a dar vueltas en circulo (!ven mueve el circulo a donde estas).
 

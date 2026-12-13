@@ -173,15 +173,63 @@ int main(int argc, char** argv)
     std::deque<TrailPoint> trail;
     std::map<uint16_t, uint64_t> vehicle_models;
     std::map<uint16_t, vimp::Vec3f> vehicle_rots;
+    std::map<uint16_t, vimp::Vec3f> vehicle_pos;
+    uint16_t leader_car = vimp::kNoVehicle;   // the car the leader last sat in
+    // A short straight walk from where the bot left its car to where the
+    // leader got out, so its car doesn't drive into the leader's.
+    struct Walk {
+        vimp::Vec3f from, to;
+        double t0 = 0, dur = 0, resume_t = 0;
+    };
+    std::optional<Walk> walk;
+    vimp::Vec3f bot_pos;
+    // On foot it walks a step to the side of the leader's footprints: to the
+    // right, or to the left when a car stands on the right (the leader just
+    // got out of it).
+    auto beside = [&](vimp::Vec3f p, float h) {
+        const vimp::Vec3f right{std::cos(h) * 1.2f, std::sin(h) * 1.2f, 0.f};
+        auto clearance = [&](vimp::Vec3f q) {
+            float best = 1e9f;
+            for (const auto& [vid, vp] : vehicle_pos) {
+                const vimp::Vec3f d = q - vp;
+                best = std::min(best, std::sqrt(d.x * d.x + d.y * d.y));
+            }
+            return best;
+        };
+        const vimp::Vec3f r = p + right, l = p - right;
+        return clearance(r) < 3.f && clearance(l) > clearance(r) ? l : r;
+    };
+    double play_t = 0;                     // trail time being replayed; 0 = not started
+    uint16_t parked = vimp::kNoVehicle;    // car left behind when the leader got out
+    vimp::Vec3f last_car_pos, last_car_rot;
     auto drop_car = [&] {
         if (my_vehicle != vimp::kNoVehicle)
             client.send(vimp::VehicleRemove{my_vehicle});
+        if (parked != vimp::kNoVehicle)
+            client.send(vimp::VehicleRemove{parked});
+        my_vehicle = parked = vimp::kNoVehicle;
+        vehicle_requested = false;
+    };
+    // The leader got out: leave the car standing where it is and walk on.
+    auto park_car = [&] {
+        if (parked != vimp::kNoVehicle)
+            client.send(vimp::VehicleRemove{parked});
+        parked = my_vehicle;
+        vimp::VehicleState vs;
+        vs.net_id = parked;
+        vs.time_ms = static_cast<uint32_t>(vimp::now_ms_f());
+        vs.pos = last_car_pos;
+        vs.rot = last_car_rot;
+        client.send(vs); // stopped, engine off
         my_vehicle = vimp::kNoVehicle;
         vehicle_requested = false;
     };
     auto follow = [&](uint16_t id) {
         leader = id;
         trail.clear();
+        play_t = 0;
+        walk.reset();
+        leader_car = vimp::kNoVehicle;
         std::printf("sigo a %s\n", names[id].c_str());
     };
     std::map<uint16_t, vimp::Appearance> looks;
@@ -234,12 +282,21 @@ int main(int argc, char** argv)
                 if (leader == vimp::kNoPlayer && s->id != my_id)
                     follow(s->id);
                 if (s->id == leader) {
+                    if (s->vehicle != vimp::kNoVehicle)
+                        leader_car = s->vehicle;
                     vimp::Vec3f rot{0.f, 0.f, s->heading};
                     if (auto r = vehicle_rots.find(s->vehicle); r != vehicle_rots.end())
                         rot = r->second;
                     trail.push_back({t, *s, rot});
-                    while (!trail.empty() && t - trail.front().t > follow_delay_ms + 5000.0)
+                    // Keep what the replay still needs (it can fall behind
+                    // while it waits at a distance from the leader).
+                    const double keep_from = play_t > 0 ? std::min(play_t, t - follow_delay_ms) : t - follow_delay_ms;
+                    while (trail.size() > 2 && trail[1].t < keep_from - 1000.0)
                         trail.pop_front();
+                    if (trail.size() > 20 * 120) { // two minutes behind: give up and catch up
+                        trail.erase(trail.begin(), trail.end() - 20 * 5);
+                        play_t = trail.front().t;
+                    }
                 }
                 if (!center) {
                     center = s->pos + vimp::Vec3f{4.f, 4.f, 0.f};
@@ -280,16 +337,23 @@ int main(int argc, char** argv)
                 }
             } else if (auto* vst = std::get_if<vimp::VehicleState>(&ev.msg)) {
                 vehicle_rots[vst->net_id] = vst->rot;
+                vehicle_pos[vst->net_id] = vst->pos;
             } else if (auto* vs = std::get_if<vimp::VehicleSpawn>(&ev.msg)) {
                 vehicle_models[vs->net_id] = vs->model;
                 vehicle_rots[vs->net_id] = vs->rot;
+                vehicle_pos[vs->net_id] = vs->pos;
                 if (vs->owner == my_id && vs->local_key == vehicle_key) {
+                    if (my_vehicle != vimp::kNoVehicle && my_vehicle != vs->net_id) {
+                        client.send(vimp::VehicleRemove{vs->net_id}); // late answer to an old request
+                        continue;
+                    }
                     my_vehicle = vs->net_id;
                     std::printf("mi auto es el vehiculo %u\n", my_vehicle);
                 }
             } else if (auto* vr = std::get_if<vimp::VehicleRemove>(&ev.msg)) {
                 vehicle_models.erase(vr->net_id);
                 vehicle_rots.erase(vr->net_id);
+                vehicle_pos.erase(vr->net_id);
                 if (vr->net_id == my_vehicle) {
                     my_vehicle = vimp::kNoVehicle;
                     vehicle_requested = false;
@@ -312,35 +376,144 @@ int main(int argc, char** argv)
         vimp::Vec3f pos, vel, car_rot;
         float heading = 0.f;
         if (my_id != vimp::kNoPlayer && mode == Mode::Follow && !trail.empty()) {
-            // Replay the leader's own path follow_delay_ms late. It only goes
-            // where a real player went, so it walks on the real ground and
-            // drives on real roads.
-            const double target = t - follow_delay_ms;
-            if (trail.front().t <= target) {
+            // Replay the leader's own path about follow_delay_ms late. It only
+            // goes where a real player went, so it walks on the real ground
+            // and drives on real roads. It never closes in on the leader: it
+            // waits a few metres away (more in a car) and catches up a bit
+            // faster once the leader moves on.
+            struct Sample {
+                vimp::Vec3f pos, vel, car_rot;
+                float heading;
+                uint8_t flags;
+                bool in_car;
+                uint64_t car_model;
+            };
+            auto sample = [&](double when) {
                 size_t i = 0;
-                while (i + 1 < trail.size() && trail[i + 1].t <= target)
+                while (i + 1 < trail.size() && trail[i + 1].t <= when)
                     ++i;
                 const TrailPoint& a = trail[i];
                 const TrailPoint& b = i + 1 < trail.size() ? trail[i + 1] : trail[i];
                 const double span = b.t - a.t;
-                const float f = span > 1.0 ? static_cast<float>(std::clamp((target - a.t) / span, 0.0, 1.0)) : 0.f;
-                const bool stale = i + 1 >= trail.size(); // the leader stopped sending
-                pos = vimp::lerp(a.s.pos, b.s.pos, f);
-                vel = stale ? vimp::Vec3f{} : b.s.vel;
-                heading = vimp::lerp_angle_rad(a.s.heading, b.s.heading, f);
-                flags = b.s.flags & (vimp::kPfRunning | vimp::kPfSprinting | vimp::kPfJumping | vimp::kPfDucking);
-                in_car = b.s.vehicle != vimp::kNoVehicle && b.s.seat == -1;
-                if (in_car) {
-                    car_rot = vimp::lerp_rot_rad(a.car_rot, b.car_rot, f);
-                    if (auto m = vehicle_models.find(b.s.vehicle); m != vehicle_models.end() && m->second)
-                        car_model = m->second;
-                } else {
+                const float f = span > 1.0 ? static_cast<float>(std::clamp((when - a.t) / span, 0.0, 1.0)) : 0.f;
+                Sample o;
+                o.pos = vimp::lerp(a.s.pos, b.s.pos, f);
+                o.vel = b.s.vel;
+                o.heading = vimp::lerp_angle_rad(a.s.heading, b.s.heading, f);
+                o.flags = b.s.flags & (vimp::kPfRunning | vimp::kPfSprinting | vimp::kPfJumping | vimp::kPfDucking);
+                // Driver or passenger: either way the bot drives its own car.
+                o.in_car = b.s.vehicle != vimp::kNoVehicle;
+                o.car_rot = vimp::lerp_rot_rad(a.car_rot, b.car_rot, f);
+                o.car_model = vehicle_model;
+                if (auto m = vehicle_models.find(b.s.vehicle); m != vehicle_models.end() && m->second)
+                    o.car_model = m->second;
+                return o;
+            };
+            const double target = t - follow_delay_ms;
+            if (play_t == 0 && trail.front().t <= target)
+                play_t = target;
+            auto dist = [](vimp::Vec3f a, vimp::Vec3f b) {
+                const vimp::Vec3f d = a - b;
+                return std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z);
+            };
+            if (walk) {
+                // Hold the walk while the leader stands close to the bot.
+                if (dist(bot_pos, trail.back().s.pos) < 3.f)
+                    walk->t0 += dt * 1000.0;
+                const double k = std::clamp((t - walk->t0) / std::max(walk->dur, 1.0), 0.0, 1.0);
+                const vimp::Vec3f dir = walk->to - walk->from;
+                pos = vimp::lerp(walk->from, walk->to, static_cast<float>(k));
+                heading = heading_from_dir(dir.x, dir.y);
+                const float len = dist(walk->to, walk->from);
+                vel = len > 0.01f ? dir * (1.6f / len) : vimp::Vec3f{};
+                flags = 0;
+                in_car = false;
+                have_pos = true;
+                if (k >= 1.0) {
+                    play_t = walk->resume_t;
+                    walk.reset();
+                }
+            } else if (play_t > 0) {
+                // Behind (it waited, or walked): catch up a bit faster, and
+                // skip quickly over moments when the leader stood still so
+                // the bot doesn't stand there too.
+                const bool behind = play_t < target - 100.0;
+                double rate = behind ? 1.3 : 1.0;
+                if (behind) {
+                    const Sample here = sample(play_t);
+                    const Sample ahead = sample(std::min(play_t + 500.0, target));
+                    const vimp::Vec3f mv = ahead.pos - here.pos;
+                    if (std::sqrt(mv.x * mv.x + mv.y * mv.y + mv.z * mv.z) < 0.1f && here.in_car == ahead.in_car)
+                        rate = 20.0;
+                }
+                const double step = dt * 1000.0 * rate;
+                const double next_t = std::min(play_t + step, target);
+                const Sample cand = sample(next_t);
+                const vimp::PlayerState& now = trail.back().s;
+                const bool leader_in_car = now.vehicle != vimp::kNoVehicle;
+                const float min_dist = cand.in_car || leader_in_car ? 8.f : 3.f;
+                const vimp::Vec3f d = cand.pos - now.pos;
+                const bool too_close = std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z) < min_dist;
+                // Never make its car appear on top of another one: if the spot
+                // where it would get its car is taken, it waits on foot.
+                bool spot_taken = false;
+                if (cand.in_car && my_vehicle == vimp::kNoVehicle)
+                    for (const auto& [vid, vp] : vehicle_pos)
+                        if (vid != parked && dist(cand.pos, vp) < 6.f)
+                            spot_taken = true;
+                const bool waiting = too_close || spot_taken;
+                // The leader got out and left the car standing: don't drive
+                // into it. Get out here and walk to where the leader got out.
+                const auto lc = vehicle_pos.find(leader_car);
+                if (cand.in_car && now.vehicle != leader_car && lc != vehicle_pos.end() &&
+                    dist(cand.pos, lc->second) < 8.f) {
+                    size_t j = 0;
+                    while (j < trail.size() && (trail[j].t <= play_t || trail[j].s.vehicle != vimp::kNoVehicle))
+                        ++j;
+                    if (j < trail.size()) {
+                        const TrailPoint& out = trail[j];
+                        const float h = out.s.heading;
+                        Walk w;
+                        w.from = bot_pos;
+                        w.to = beside(out.s.pos, h);
+                        w.t0 = t;
+                        w.dur = dist(w.to, w.from) / 1.6f * 1000.0;
+                        w.resume_t = out.t;
+                        walk = w;
+                        // This frame: standing next to the car, on foot.
+                        pos = bot_pos;
+                        heading = heading_from_dir(w.to.x - w.from.x, w.to.y - w.from.y);
+                        vel = {};
+                        flags = 0;
+                        in_car = false;
+                        have_pos = true;
+                        goto sampled;
+                    }
+                }
+                if (!waiting)
+                    play_t = next_t;
+                Sample cur = waiting ? sample(play_t) : cand;
+                if (spot_taken)
+                    cur.in_car = false;
+                if (waiting || next_t >= trail.back().t)
+                    cur.vel = {}; // standing still
+                if (waiting)
+                    cur.flags &= ~(vimp::kPfRunning | vimp::kPfSprinting | vimp::kPfJumping);
+                pos = cur.pos;
+                vel = cur.vel;
+                heading = cur.heading;
+                flags = cur.flags;
+                in_car = cur.in_car;
+                car_rot = cur.car_rot;
+                car_model = cur.car_model;
+                if (!in_car) {
                     // A step to the side so it doesn't stand inside your
                     // footprints. Right of forward (-sin h, cos h).
-                    pos = pos + vimp::Vec3f{std::cos(heading) * 1.2f, std::sin(heading) * 1.2f, 0.f};
+                    pos = beside(pos, heading);
                 }
                 have_pos = true;
             }
+        sampled:;
         } else if (my_id != vimp::kNoPlayer && mode != Mode::Follow && center) {
             const float r = radius > 0 ? radius : (mode == Mode::Drive ? 25.f : 6.f);
             const float v = speed_for(mode);
@@ -358,11 +531,20 @@ int main(int argc, char** argv)
         }
 
         if (have_pos) {
+            bot_pos = pos;
             if (in_car && my_vehicle == vimp::kNoVehicle && !vehicle_requested) {
+                if (parked != vimp::kNoVehicle) { // a new car for the new trip
+                    client.send(vimp::VehicleRemove{parked});
+                    parked = vimp::kNoVehicle;
+                }
                 client.send(vimp::VehicleClaim{vimp::kNoVehicle, vehicle_key, car_model, pos, car_rot, 0});
                 vehicle_requested = true;
-            } else if (!in_car && mode == Mode::Follow && (my_vehicle != vimp::kNoVehicle || vehicle_requested)) {
-                drop_car(); // the leader got out
+            } else if (!in_car && mode == Mode::Follow && my_vehicle != vimp::kNoVehicle) {
+                park_car(); // the leader got out
+            }
+            if (in_car) {
+                last_car_pos = pos;
+                last_car_rot = car_rot;
             }
 
             if (t - last_send >= 50.0) { // 20 Hz
@@ -398,8 +580,7 @@ int main(int argc, char** argv)
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    if (my_vehicle != vimp::kNoVehicle)
-        client.send(vimp::VehicleRemove{my_vehicle});
+    drop_car();
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     client.disconnect();
     return 0;
