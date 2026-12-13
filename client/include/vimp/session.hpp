@@ -141,6 +141,9 @@ private:
         double dress_started_ms = 0;
         double dress_retry_ms = 0;
         int dress_failures = 0;
+        // ground fix: what to add to the reported height so the copy stands on our ground
+        float ground_dz = 0.f;
+        double ground_next_ms = 0;
         // map marker
         int32_t blip = 0;
         double blip_retry_ms = 0;
@@ -179,6 +182,7 @@ private:
     void despawn_remote(IGame& game, Remote& r);
     void update_blip(IGame& game, Remote& r, Vec3f pos, double now);
     void update_dress(IGame& game, Remote& r, double now);
+    float ground_fix(IGame& game, Remote& r, const PlayerState& s, double now);
     void stop_dress(IGame& game, Remote& r);
     void send_local_outfit(IGame& game, const LocalPlayer& me, double now);
     void send_local_body(IGame& game, double now);

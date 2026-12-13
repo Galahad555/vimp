@@ -480,7 +480,7 @@ void Ui::build(const Session& session, const UiModel& model, double now)
         if (model.hosting && !model.my_ips.empty()) {
             std::string ips;
             for (const auto& ip : model.my_ips)
-                ips += (ips.empty() ? "" : ", ") + ip;
+                ips += (ips.empty() ? "" : "   ") + ip;
             text(out, x0 + 16, y, "Tus amigos entran con: " + ips, 0.8f * s, 0.7f, 1.f, 0.7f);
         } else if (!model.hosting_error.empty()) {
             text(out, x0 + 16, y, model.hosting_error, 0.8f * s, 1.f, 0.5f, 0.4f);

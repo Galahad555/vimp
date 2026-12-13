@@ -52,7 +52,7 @@ Tu personaje (ropa y apariencia)
     plugins\modmee_core\modmee_core.dll por los de modmee-vimp. Lo tiene que tener
     cada jugador que quiera que su cuerpo se vea (y el que lo quiere ver).
     Los sliders de la cara y la voz todavia no se pasan.
-  - Todos tienen que tener la misma version de vimp (0.4.0).
+  - Todos tienen que tener la misma version de vimp (0.4.1).
   - Para probarlo solo: el bot se viste y copia tu cuerpo. Si te cambias, escribi !ropa.
 
 Jugar en LAN (sin abrir puertos)
@@ -60,14 +60,22 @@ Jugar en LAN (sin abrir puertos)
     1. Uno aprieta F8 -> "Hostear partida (LAN)". Windows puede preguntar si deja usar la red
        al .exe del emulador: acepta (redes privadas).
     2. El otro aprieta F8 -> "Buscar partidas en la LAN", elige la partida y Enter.
-    3. Si no aparece, "Unirse por IP" y escribi la IP que el host ve en su menu
-       (con Radmin VPN es la IP 26.x.x.x).
+    3. Si no aparece, "Unirse por IP" y escribi la IP que el host ve en su menu.
+       El host ve varias IPs, una por cada red de la PC, con su nombre al lado:
+         "(tu red, Wi-Fi)" o "(tu red, Ethernet)": para amigos en la misma casa.
+         "(Radmin VPN)" (26.x.x.x) o "(Hamachi)" (25.x.x.x): para amigos por esa VPN.
+         "(virtual: ..., no sirve)": VirtualBox, Hyper-V, WSL, etc. Ignorala.
+       No hace falta escribir el puerto: si no se pone, es 7777. Solo se agrega
+       (ej. 192.168.100.4:7800) si el host cambio el puerto.
   - T abre el chat (o la tecla que elijas), Enter lo manda, Esc lo cierra.
 
 Probar solo, con un bot
   1. En el juego: F8 -> "Hostear partida (LAN)".
-  2. Abri "Probar-con-bot.cmd". El bot aparece caminando en circulos cerca tuyo.
-  3. En el chat del juego escribi !ven, !correr o !manejar para cambiar lo que hace.
+  2. Abri "Probar-con-bot.cmd". El bot te sigue por tu mismo camino, unos 2 segundos
+     atras: si caminas camina, si corres corre, si te subis a un auto maneja otro auto
+     igual detras tuyo.
+  3. En el chat del juego: !seguime lo vuelve a poner a seguirte; !caminar, !correr o
+     !manejar lo ponen a dar vueltas en circulo (!ven mueve el circulo a donde estas).
 
 Si algo no anda
   Manda plugins\vimp.log y vise.log (al lado del .exe del emulador).

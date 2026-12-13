@@ -70,8 +70,8 @@ int main(int argc, char** argv)
         log_line("error: " + server.error());
         return 1;
     }
-    for (const auto& ip : vimp::local_ipv4_addresses())
-        log_line("tus amigos pueden entrar con la IP " + ip + ":" + std::to_string(cfg.port));
+    for (const auto& ip : vimp::describe_addresses(cfg.port))
+        log_line("tus amigos pueden entrar con: " + ip);
     log_line("Ctrl+C para cerrar");
     while (!g_quit)
         server.step(10);

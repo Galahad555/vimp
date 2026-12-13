@@ -270,6 +270,13 @@ public:
         }
     }
     std::optional<ScreenPoint> world_to_screen(Vec3f) override { return ScreenPoint{0.5f, 0.5f}; }
+    std::optional<float> ground_z(Vec3f probe) override
+    {
+        if (probe.z < ground)
+            return std::nullopt;
+        return ground;
+    }
+    float ground = -1000.f;   // flat ground height; far below by default (no fix)
     int32_t blip_create(Vec3f pos) override
     {
         const int32_t id = next_blip++;

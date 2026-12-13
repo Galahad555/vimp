@@ -60,4 +60,17 @@ std::vector<std::string> local_broadcast_addresses();
 // IPv4 addresses of this PC (shown to the host so friends can type it).
 std::vector<std::string> local_ipv4_addresses();
 
+// This PC's addresses with what they are, for "your friends join with ...".
+struct LocalAddress {
+    std::string ip;
+    std::string adapter;   // the adapter's name (Windows), may be empty
+    std::string kind;      // "LAN", "Radmin VPN", "Hamachi", "ZeroTier", "virtual" (not useful to friends)
+};
+std::vector<LocalAddress> local_addresses();
+// "192.168.100.4 (tu red, Wi-Fi)", "26.1.2.3 (Radmin VPN)", virtual ones last and marked;
+// ":port" only when it is not the default port.
+std::vector<std::string> describe_addresses(uint16_t port);
+// Pure classification (unit-tested): from the adapter's name / description and the IP.
+std::string classify_address(const std::string& ip, const std::string& adapter_text);
+
 } // namespace vimp

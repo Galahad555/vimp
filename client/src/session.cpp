@@ -743,14 +743,17 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
             return fail("el modelo no cargo");
         if (!game.model_loaded(r.model))
             return;
-        const int rc = game.request_ped(r.model, s.pos, s.heading);
+        Vec3f at = s.pos;
+        if (s.vehicle == kNoVehicle)
+            at.z += ground_fix(game, r, s, now);
+        const int rc = game.request_ped(r.model, at, s.heading);
         if (rc == 0)
             return;
         if (rc < 0)
             return fail("el juego rechazo el pedido");
         r.spawn = Remote::Spawn::Requested;
         r.spawn_requested_ms = now;
-        r.spawn_pos = s.pos;
+        r.spawn_pos = at;
         break;
     }
     case Remote::Spawn::Requested: {
@@ -768,7 +771,7 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         r.last_blend = -1.f;
         game.setup_remote_ped(ped);
         game.release_model(r.model);
-        game.ped_teleport(ped, s.pos, s.heading);
+        game.ped_teleport(ped, r.spawn_pos, s.heading);
         log(game, LogLevel::Info, "ped de " + r.name + " creado");
         break;
     }
@@ -777,8 +780,43 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
     }
 }
 
-void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s, double now)
+// The height a player reports can be off on our side: another build of the
+// map streamed in, a test bot walking a flat circle over hills... A copy put
+// under the ground falls forever (and drags the frame rate down), one put in
+// the air floats. On foot, the copy's target height is moved onto our ground
+// when they differ by more than a little. Checked twice a second.
+float Session::ground_fix(IGame& game, Remote& r, const PlayerState& s, double now)
 {
+    if ((s.flags & (kPfJumping | kPfRagdoll)) || std::fabs(s.vel.z) > 2.0f) {
+        r.ground_dz = 0.f;
+        return 0.f;
+    }
+    if (now < r.ground_next_ms)
+        return r.ground_dz;
+    r.ground_next_ms = now + 500;
+    // Ground under the feet (from just above the head: a ceiling is not ground).
+    auto g = game.ground_z(s.pos + Vec3f{0.f, 0.f, 1.5f});
+    if (!g || s.pos.z - *g > 30.f) {
+        // Nothing below: the reported spot is under our ground. Look from high up.
+        g = game.ground_z(s.pos + Vec3f{0.f, 0.f, 80.f});
+        if (!g || *g < s.pos.z)
+            g.reset();
+    }
+    float dz = 0.f;
+    if (g) {
+        dz = *g - s.pos.z;
+        if (std::fabs(dz) < 0.7f)   // close enough: stairs, slopes, the ped's own feet
+            dz = 0.f;
+    }
+    r.ground_dz = dz;
+    return dz;
+}
+
+void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s_in, double now)
+{
+    PlayerState s = s_in;
+    if (s.vehicle == kNoVehicle)
+        s.pos.z += ground_fix(game, r, s_in, now);
     // In a vehicle: seat the ped in our copy of that vehicle.
     if (s.vehicle != kNoVehicle) {
         auto vit = vehicles_.find(s.vehicle);

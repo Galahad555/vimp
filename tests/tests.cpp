@@ -150,6 +150,11 @@ static void test_interp()
 
 static void test_discovery(uint16_t port)
 {
+    CHECK(classify_address("26.10.20.30", "Radmin VPN | Famatech Radmin VPN Ethernet Adapter") == "Radmin VPN");
+    CHECK(classify_address("25.1.2.3", "Hamachi | LogMeIn Hamachi Virtual Ethernet Adapter") == "Hamachi");
+    CHECK(classify_address("192.168.56.1", "Ethernet 2 | VirtualBox Host-Only Ethernet Adapter") == "virtual");
+    CHECK(classify_address("172.24.160.1", "vEthernet (WSL) | Hyper-V Virtual Ethernet Adapter") == "virtual");
+    CHECK(classify_address("192.168.100.4", "Wi-Fi | Intel(R) Wi-Fi 6 AX201") == "LAN");
     LanServerInfo info{"", 7777, "Mi server", 2, 8, kProtocolVersion};
     auto enc = encode_discovery_reply(info);
     LanServerInfo back;

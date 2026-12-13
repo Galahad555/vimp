@@ -101,6 +101,9 @@ public:
     virtual void apply_world(const WorldState& w, bool set_clock, bool set_weather) = 0;
     virtual std::optional<ScreenPoint> world_to_screen(Vec3f pos) = 0;
 
+    // Height of the ground under probe (looking down from probe.z); nullopt when none.
+    virtual std::optional<float> ground_z(Vec3f probe) = 0;
+
     // Map / minimap markers (blip handles are 4-byte ints; 0 = none).
     virtual int32_t blip_create(Vec3f pos) = 0;
     virtual void blip_move(int32_t blip, Vec3f pos) = 0;

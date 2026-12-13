@@ -226,7 +226,7 @@ void host_game()
         }
         g->server = std::move(server);
         g->hosting_error.clear();
-        g->my_ips = local_ipv4_addresses();
+        g->my_ips = describe_addresses(sc.port);
         std::string ips;
         for (const auto& ip : g->my_ips)
             ips += (ips.empty() ? "" : ", ") + ip;
@@ -426,7 +426,7 @@ void refresh_menu(double now)
         ps += (ps.empty() ? "" : ", ") + p.name + " " + std::to_string(p.ping_ms) + "ms";
     ext->set_info_text(m.players, ps.empty() ? "-" : ps.c_str());
     std::string ips;
-    for (const auto& ip : local_ipv4_addresses())
+    for (const auto& ip : describe_addresses(g->cfg.port))
         ips += (ips.empty() ? "" : ", ") + ip;
     ext->set_info_text(m.ips, ips.empty() ? "-" : ips.c_str());
     ext->set_label(m.search, g->lan_busy ? "Buscando partidas..." : "Buscar partidas en la LAN");

@@ -53,6 +53,7 @@ public:
     std::optional<WorldState> read_world() override;
     void apply_world(const WorldState& w, bool set_clock, bool set_weather) override;
     std::optional<ScreenPoint> world_to_screen(Vec3f pos) override;
+    std::optional<float> ground_z(Vec3f probe) override;
     int32_t blip_create(Vec3f pos) override;
     void blip_move(int32_t blip, Vec3f pos) override;
     void blip_remove(int32_t& blip) override;

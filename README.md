@@ -48,7 +48,8 @@ En Linux se compila todo igual (el plugin sale como `.so`, útil para pruebas). 
 build/tests/vimp-tests            # todo
 build/tests/vimp-tests session    # dos clientes + servidor + mundos simulados
 vimp-server --port 7777
-vimp-bot --host 127.0.0.1 --mode run
+vimp-bot --host 127.0.0.1          # te sigue por tu camino
+vimp-bot --host 127.0.0.1 --mode run  # o da vueltas
 ```
 
 ## Hitos

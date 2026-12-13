@@ -469,7 +469,6 @@ std::optional<ScreenPoint> ViseGame::world_to_screen(Vec3f pos)
 namespace {
 constexpr uint64_t kBlipAddForCoords = 0x09692FFDAAB262ACULL;  // (u32 style, v3) -> i32
 constexpr uint64_t kSetBlipCoords = 0x1DC2B631B0098B0AULL;     // (i32, v3) -> b
-constexpr uint64_t kDoesBlipExist = 0xBF7F4C4E327D05E8ULL;     // (i32) -> b
 constexpr uint64_t kRemoveBlip = 0xB8555AB50D3C3625ULL;        // (i32*) -> void, zeroes it
 constexpr uint64_t kBlipOverrideColour = 0xB8122E322D15FD34ULL; // (i32, b, u32 colour) -> b
 constexpr uint64_t kSetBlipScale = 0x84D05DA82C78BBE9ULL;      // (i32, f32) -> b
@@ -534,6 +533,7 @@ namespace {
 constexpr uint64_t kRequestOutfitCollection = 0xF3C87E2F9F2FF6B1ULL;   // () -> i32
 constexpr uint64_t kReleaseOutfitCollection = 0x8D7FC24751107432ULL;   // (i32) -> void
 constexpr uint64_t kCopyPedOutfitToCollection = 0xB50C7619AE6B8700ULL; // (ped, i32) -> b
+constexpr uint64_t kCopyAppearanceOfPedToCollection = 0xC4A66B60B1AB2291ULL; // (ped, i32) -> b
 constexpr uint64_t kInsertOutfitCollectionItem = 0x702229C7017811F7ULL; // (i32, u64) -> b
 constexpr uint64_t kGetAppearanceOfOutfitCollection = 0xAFA09F8BEEEE7FB7ULL; // (i32) -> h
 constexpr uint64_t kHasOutfitRequestLoaded = 0xFCB8DFE9665755DBULL;    // (h) -> b
@@ -547,23 +547,35 @@ std::optional<std::vector<uint64_t>> ViseGame::read_outfit(EntityRef ped)
 {
     if (!outfit_supported() || !ped.valid())
         return std::nullopt;
-    const uint32_t coll = static_cast<uint32_t>(inv_.call<int32_t>(kRequestOutfitCollection));
-    if (!collection_valid(coll)) {
-        warn_once("outfit_read", "no hay colecciones de ropa libres para leer la ropa del jugador");
-        return std::nullopt;
-    }
     std::vector<uint64_t> items;
-    if (inv_.call<bool>(kCopyPedOutfitToCollection, H(ped), static_cast<int32_t>(coll))) {
-        for (int32_t i = 0; i < static_cast<int32_t>(kMaxOutfitItems); ++i) {
-            const uint64_t it = inv_.call<uint64_t>(outfit_item_hash_, static_cast<int32_t>(coll), i);
-            if (it == 0)
-                break;
-            items.push_back(it);
+    // Two copies: what the ped wears (clothes and the managed kits), then its
+    // appearance (head, skin, hair, tattoos, piercings...): in 0.4.0 the hair did
+    // not always come with the first one.
+    const uint64_t copies[2] = {kCopyPedOutfitToCollection, kCopyAppearanceOfPedToCollection};
+    for (const uint64_t copy : copies) {
+        const uint32_t coll = static_cast<uint32_t>(inv_.call<int32_t>(kRequestOutfitCollection));
+        if (!collection_valid(coll)) {
+            warn_once("outfit_read", "no hay colecciones de ropa libres para leer la ropa del jugador");
+            break;
         }
-    } else {
-        warn_once("outfit_copy", "_COPY_PED_OUTFIT_TO_COLLECTION fallo con el jugador");
+        if (inv_.call<bool>(copy, H(ped), static_cast<int32_t>(coll))) {
+            for (int32_t i = 0; i < static_cast<int32_t>(kMaxOutfitItems); ++i) {
+                const uint64_t it = inv_.call<uint64_t>(outfit_item_hash_, static_cast<int32_t>(coll), i);
+                if (it == 0)
+                    break;
+                const uint32_t item = static_cast<uint32_t>(it);
+                const bool have = std::any_of(items.begin(), items.end(),
+                                              [&](uint64_t x) { return static_cast<uint32_t>(x) == item; });
+                if (!have && items.size() < kMaxOutfitItems)
+                    items.push_back(it);
+            }
+        } else {
+            warn_once(copy == kCopyPedOutfitToCollection ? "outfit_copy" : "appearance_copy",
+                      copy == kCopyPedOutfitToCollection ? "_COPY_PED_OUTFIT_TO_COLLECTION fallo con el jugador"
+                                                         : "_COPY_APPEARANCE_OF_PED_TO_COLL fallo con el jugador");
+        }
+        inv_.call<void>(kReleaseOutfitCollection, static_cast<int32_t>(coll));
     }
-    inv_.call<void>(kReleaseOutfitCollection, static_cast<int32_t>(coll));
     if (items.empty())
         return std::nullopt;
     return items;
@@ -691,6 +703,14 @@ void ViseGame::clear_model_body(uint64_t model)
         e->clear_model_body(model);
 }
 
+std::optional<float> ViseGame::ground_z(Vec3f probe)
+{
+    auto z = vise::game::World(inv_).get_ground_z(V(probe));
+    if (z && !std::isfinite(*z))
+        return std::nullopt;
+    return z;
+}
+
 int32_t ViseGame::blip_create(Vec3f pos)
 {
     int32_t blip = inv_.call<int32_t>(kBlipAddForCoords, blip_style_, V(pos));
@@ -715,9 +735,12 @@ void ViseGame::blip_remove(int32_t& blip)
 {
     if (blip == 0)
         return;
+    // No DOES_BLIP_EXIST check first: it answered false for our coordinate blips
+    // and the dot stayed on the map after the player left (0.4.0).
     alignas(16) int32_t handle[4] = {blip, 0, 0, 0};
-    if (inv_.call<bool>(kDoesBlipExist, blip))
-        inv_.call<void>(kRemoveBlip, &handle[0]);
+    inv_.call<void>(kRemoveBlip, &handle[0]);
+    if (handle[0] != 0)
+        log(LogLevel::Warn, "REMOVE_BLIP no borro el punto " + std::to_string(blip));
     blip = 0;
 }
 

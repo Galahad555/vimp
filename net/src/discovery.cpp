@@ -1,4 +1,6 @@
 #include "vimp/discovery.hpp"
+
+#include <cctype>
 #include "vimp/proto.hpp"
 
 #include <algorithm>
@@ -179,6 +181,7 @@ namespace {
 struct Iface {
     in_addr addr{};
     in_addr broadcast{};
+    std::string text;   // adapter name and description
 };
 
 std::vector<Iface> list_ifaces()
@@ -213,6 +216,13 @@ std::vector<Iface> list_ifaces()
             const uint32_t mask = prefix == 0 ? 0u : (prefix >= 32 ? 0xFFFFFFFFu : ~((1u << (32 - prefix)) - 1u));
             const uint32_t host = ntohl(sin->sin_addr.s_addr);
             f.broadcast.s_addr = htonl(host | ~mask);
+            auto narrow = [](const wchar_t* w) {
+                std::string s;
+                for (; w && *w; ++w)
+                    s.push_back(*w < 0x80 ? static_cast<char>(*w) : '?');
+                return s;
+            };
+            f.text = narrow(a->FriendlyName) + " | " + narrow(a->Description);
             out.push_back(f);
         }
     }
@@ -227,6 +237,7 @@ std::vector<Iface> list_ifaces()
             continue;
         Iface f;
         f.addr = reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr;
+        f.text = i->ifa_name ? i->ifa_name : "";
         if ((i->ifa_flags & IFF_BROADCAST) && i->ifa_broadaddr)
             f.broadcast = reinterpret_cast<sockaddr_in*>(i->ifa_broadaddr)->sin_addr;
         else
@@ -254,6 +265,59 @@ std::vector<std::string> local_ipv4_addresses()
     for (const auto& f : list_ifaces())
         v.push_back(ip_to_string(f.addr));
     return v;
+}
+
+std::string classify_address(const std::string& ip, const std::string& adapter_text)
+{
+    std::string t;
+    for (char ch : adapter_text)
+        t.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+    auto has = [&](const char* s) { return t.find(s) != std::string::npos; };
+    if (has("radmin") || ip.rfind("26.", 0) == 0)
+        return "Radmin VPN";
+    if (has("hamachi") || ip.rfind("25.", 0) == 0)
+        return "Hamachi";
+    if (has("zerotier"))
+        return "ZeroTier";
+    if (ip.rfind("169.254.", 0) == 0 || has("virtualbox") || has("vmware") || has("hyper-v") || has("vethernet") ||
+        has("wsl") || has("docker") || has("loopback") || has("bluetooth") || has("tap-windows") ||
+        has("wireguard") || has("openvpn") || ip.rfind("192.168.56.", 0) == 0)
+        return "virtual";
+    return "LAN";
+}
+
+std::vector<LocalAddress> local_addresses()
+{
+    std::vector<LocalAddress> v;
+    for (const auto& f : list_ifaces()) {
+        LocalAddress a;
+        a.ip = ip_to_string(f.addr);
+        a.adapter = f.text.substr(0, f.text.find(" | "));
+        a.kind = classify_address(a.ip, f.text);
+        v.push_back(a);
+    }
+    // Most useful first: LAN, then the VPNs, virtual ones last.
+    auto rank = [](const std::string& k) { return k == "LAN" ? 0 : k == "virtual" ? 2 : 1; };
+    std::stable_sort(v.begin(), v.end(), [&](const LocalAddress& x, const LocalAddress& y) { return rank(x.kind) < rank(y.kind); });
+    return v;
+}
+
+std::vector<std::string> describe_addresses(uint16_t port)
+{
+    std::vector<std::string> out;
+    for (const auto& a : local_addresses()) {
+        std::string s = a.ip;
+        if (port != kDefaultPort)
+            s += ":" + std::to_string(port);
+        if (a.kind == "LAN")
+            s += " (tu red" + (a.adapter.empty() ? std::string() : ", " + a.adapter) + ")";
+        else if (a.kind == "virtual")
+            s += " (virtual" + (a.adapter.empty() ? std::string() : ": " + a.adapter) + ", no sirve)";
+        else
+            s += " (" + a.kind + ")";
+        out.push_back(s);
+    }
+    return out;
 }
 
 std::vector<LanServerInfo> discover_lan_servers(uint32_t timeout_ms, uint16_t port,
