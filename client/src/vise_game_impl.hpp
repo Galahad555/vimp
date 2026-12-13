@@ -53,6 +53,17 @@ public:
     std::optional<WorldState> read_world() override;
     void apply_world(const WorldState& w, bool set_clock, bool set_weather) override;
     std::optional<ScreenPoint> world_to_screen(Vec3f pos) override;
+    int32_t blip_create(Vec3f pos) override;
+    void blip_move(int32_t blip, Vec3f pos) override;
+    void blip_remove(int32_t& blip) override;
+    void block_controls() override;
+    // Blip look (from vimp.ini, so it can be tuned without a new build).
+    void set_blip_look(uint32_t style, uint32_t colour, float scale)
+    {
+        blip_style_ = style;
+        blip_colour_ = colour;
+        blip_scale_ = scale;
+    }
     void log(LogLevel level, const std::string& text) override;
 
 private:
@@ -62,6 +73,9 @@ private:
     uint64_t create_ped_hash_ = 0;
     uint64_t create_vehicle_hash_ = 0;
     bool resolved_ = false;
+    uint32_t blip_style_ = 0x1857A152u;   // blip_style_objective (draws on 1.0.2.1)
+    uint32_t blip_colour_ = 0x20D8288Eu;  // joaat("COLOR_BLUE")
+    float blip_scale_ = 0.9f;
     std::map<uint64_t, bool> model_valid_cache_;
     // Log each failing native only once to keep the log readable.
     std::map<std::string, int> warned_;

@@ -16,6 +16,10 @@
 
 namespace vimp {
 
+#ifndef VIMP_SESSION_VERSION
+#define VIMP_SESSION_VERSION "0.2.0"
+#endif
+
 struct SessionConfig {
     std::string name = "Jugador";
     // Placeholder ped for remote players (Navy Pilot: rare in the streets, so the
@@ -28,7 +32,8 @@ struct SessionConfig {
     double interp_delay_ms = 100.0;
     double send_interval_ms = 50.0; // 20 Hz
     bool sync_world = true;
-    std::string mod_version = "0.1.0";
+    bool map_blips = true;          // other players as dots on the map / minimap
+    std::string mod_version = VIMP_SESSION_VERSION;
 };
 
 struct ChatLine {
@@ -110,6 +115,9 @@ private:
         bool standing = false;
         double last_seat_try_ms = -1e9;
         float distance = -1.f;
+        // map marker
+        int32_t blip = 0;
+        double blip_retry_ms = 0;
     };
     struct NetVehicle {
         uint16_t net_id = 0;
@@ -141,6 +149,8 @@ private:
     void update_vehicles(IGame& game, const LocalPlayer& me, double now);
     void update_vehicle_spawn(IGame& game, NetVehicle& v, double now);
     void despawn_remote(IGame& game, Remote& r);
+    void update_blip(IGame& game, Remote& r, Vec3f pos, double now);
+    void remove_blip(IGame& game, Remote& r);
     void despawn_vehicle(IGame& game, NetVehicle& v);
     void clear_world(IGame* game);
     void sync_world(IGame& game, double now);

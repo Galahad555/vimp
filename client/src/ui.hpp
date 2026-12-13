@@ -23,6 +23,9 @@ struct KeyEvent {
     uint32_t vk = 0;
     bool down = true;
     bool shift = false;
+    bool ctrl = false;
+    bool alt = false;
+    bool repeat = false;
     char32_t ch = 0;   // character typed (layout aware on Windows), 0 if none
 };
 
@@ -57,6 +60,7 @@ struct UiActions {
     std::function<void(const std::string& host, uint16_t port)> join;
     std::function<void()> disconnect;
     std::function<void()> save_config;
+    std::function<void()> apply_config;   // after a setting that the session / game uses changed
 };
 
 class Ui {
@@ -69,11 +73,15 @@ public:
 
     bool panel_open() const { return panel_open_; }
     bool typing() const { return chat_open_ || editing_ != Field::None; }
+    // True while the menu, the chat or a text field is open: the game must not get the keys.
+    bool wants_input() const { return panel_open_ || chat_open_ || editing_ != Field::None || capture_ != Capture::None; }
+    void toggle_panel() { panel_open_ = !panel_open_; selected_ = 0; }
     void notify(const std::string& text, double now_ms);
 
 private:
     enum class Field { None, Ip, Name, Chat };
-    enum class Row { Search, Host, Join, Name, Disconnect, Debug, LanResult };
+    enum class Row { Search, Host, Join, Name, Disconnect, MenuKey, ChatKey, Status, Blips, Debug, LanResult };
+    enum class Capture { None, Menu, Chat };
     struct RowDef {
         Row kind;
         std::string label;
@@ -94,6 +102,10 @@ private:
     bool chat_open_ = false;
     int selected_ = 0;
     Field editing_ = Field::None;
+    Capture capture_ = Capture::None;
+    SessionState last_state_ = SessionState::Offline;
+    double status_until_ = -1;
+    double now_ = 0;
     std::u32string edit_;
     std::string notice_;
     double notice_until_ = 0;

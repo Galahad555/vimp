@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
+#include <string_view>
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -442,6 +444,104 @@ std::optional<ScreenPoint> ViseGame::world_to_screen(Vec3f pos)
     if (sp->x < 0.f || sp->x > 1.f || sp->y < 0.f || sp->y > 1.f)
         return std::nullopt;
     return ScreenPoint{sp->x, sp->y};
+}
+
+// ---------------------------------------------------------------------------
+// Map markers. Handles are 4-byte ints. Coordinate blips are used (not entity
+// blips) so a player keeps a dot even when their ped is not streamed in here.
+
+namespace {
+constexpr uint64_t kBlipAddForCoords = 0x09692FFDAAB262ACULL;  // (u32 style, v3) -> i32
+constexpr uint64_t kSetBlipCoords = 0x1DC2B631B0098B0AULL;     // (i32, v3) -> b
+constexpr uint64_t kDoesBlipExist = 0xBF7F4C4E327D05E8ULL;     // (i32) -> b
+constexpr uint64_t kRemoveBlip = 0xB8555AB50D3C3625ULL;        // (i32*) -> void, zeroes it
+constexpr uint64_t kBlipOverrideColour = 0xB8122E322D15FD34ULL; // (i32, b, u32 colour) -> b
+constexpr uint64_t kSetBlipScale = 0x84D05DA82C78BBE9ULL;      // (i32, f32) -> b
+constexpr uint64_t kDisableControlAction = 0xF863094301664992ULL; // (i32 group, u32 action, b) -> void
+
+constexpr uint32_t joaat32(std::string_view text)
+{
+    uint32_t h = 0;
+    for (unsigned char ch : text) {
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<unsigned char>(ch + ('a' - 'A'));
+        h += ch;
+        h += (h << 10);
+        h ^= (h >> 6);
+    }
+    h += (h << 3);
+    h ^= (h >> 11);
+    h += (h << 15);
+    return h;
+}
+
+// Everything the player can do with keys, except looking around with the mouse
+// and pausing. Blocked every frame while the vimp menu or chat is open.
+constexpr std::string_view kBlockedControls[] = {
+    "INPUT_MOVE_LR", "INPUT_MOVE_UD", "INPUT_MOVE_UP_ONLY", "INPUT_MOVE_DOWN_ONLY", "INPUT_MOVE_LEFT_ONLY",
+    "INPUT_MOVE_RIGHT_ONLY", "INPUT_SPRINT", "INPUT_JUMP", "INPUT_ENTER", "INPUT_VEH_EXIT", "INPUT_DUCK",
+    "INPUT_ATTACK", "INPUT_AIM", "INPUT_ATTACK2", "INPUT_MELEE_ATTACK_LIGHT", "INPUT_MELEE_ATTACK_HEAVY",
+    "INPUT_MELEE_ATTACK_ALTERNATE", "INPUT_MELEE_BLOCK", "INPUT_RELOAD", "INPUT_COVER", "INPUT_CONTEXT",
+    "INPUT_CONTEXT_Y", "INPUT_PHONE", "INPUT_CELLPHONE_CANCEL", "INPUT_OPEN_WHEEL_MENU", "INPUT_SELECT_WEAPON",
+    "INPUT_WEAPON_WHEEL_NEXT", "INPUT_WEAPON_WHEEL_PREV", "INPUT_NEXT_WEAPON", "INPUT_PREV_WEAPON",
+    "INPUT_SPECIAL_ABILITY", "INPUT_HUD_SPECIAL", "INPUT_CHARACTER_WHEEL", "INPUT_INTERACTION_MENU",
+    "INPUT_MAP", "INPUT_MAP_POI", "INPUT_DETONATE", "INPUT_TALK", "INPUT_PICKUP", "INPUT_ARREST",
+    "INPUT_GAME_MENU_UP", "INPUT_GAME_MENU_DOWN", "INPUT_GAME_MENU_LEFT", "INPUT_GAME_MENU_RIGHT",
+    "INPUT_GAME_MENU_ACCEPT", "INPUT_GAME_MENU_CANCEL", "INPUT_GAME_MENU_OPTION", "INPUT_GAME_MENU_TAB_LEFT",
+    "INPUT_GAME_MENU_TAB_RIGHT", "INPUT_FRONTEND_UP", "INPUT_FRONTEND_DOWN", "INPUT_FRONTEND_LEFT",
+    "INPUT_FRONTEND_RIGHT", "INPUT_FRONTEND_ACCEPT", "INPUT_FRONTEND_CANCEL", "INPUT_FRONTEND_X",
+    "INPUT_FRONTEND_Y", "INPUT_VEH_ACCELERATE", "INPUT_VEH_BRAKE", "INPUT_VEH_MOVE_LR", "INPUT_VEH_MOVE_UD",
+    "INPUT_VEH_HANDBRAKE", "INPUT_VEH_HORN", "INPUT_VEH_ATTACK", "INPUT_VEH_AIM", "INPUT_VEH_HEADLIGHT",
+    "INPUT_VEH_NEXT_RADIO", "INPUT_VEH_PREV_RADIO", "INPUT_VEH_RADIO_WHEEL", "INPUT_VEH_DUCK",
+    "INPUT_VEH_LOOK_BEHIND", "INPUT_VEH_CIN_CAM", "INPUT_NEXT_CAMERA", "INPUT_LOOK_BEHIND",
+};
+
+struct BlockedHashes {
+    uint32_t h[std::size(kBlockedControls)];
+    constexpr BlockedHashes() : h{}
+    {
+        for (std::size_t i = 0; i < std::size(kBlockedControls); ++i)
+            h[i] = joaat32(kBlockedControls[i]);
+    }
+};
+constexpr BlockedHashes kBlockedHashes{};
+} // namespace
+
+int32_t ViseGame::blip_create(Vec3f pos)
+{
+    int32_t blip = inv_.call<int32_t>(kBlipAddForCoords, blip_style_, V(pos));
+    if (blip == 0) {
+        warn_once("blip", "BLIP_ADD_FOR_COORDS no devolvio un punto para el mapa");
+        return 0;
+    }
+    if (blip_colour_ != 0)
+        (void)inv_.call<bool>(kBlipOverrideColour, blip, true, blip_colour_);
+    if (blip_scale_ > 0.f)
+        (void)inv_.call<bool>(kSetBlipScale, blip, blip_scale_);
+    return blip;
+}
+
+void ViseGame::blip_move(int32_t blip, Vec3f pos)
+{
+    if (blip != 0)
+        (void)inv_.call<bool>(kSetBlipCoords, blip, V(pos));
+}
+
+void ViseGame::blip_remove(int32_t& blip)
+{
+    if (blip == 0)
+        return;
+    alignas(16) int32_t handle[4] = {blip, 0, 0, 0};
+    if (inv_.call<bool>(kDoesBlipExist, blip))
+        inv_.call<void>(kRemoveBlip, &handle[0]);
+    blip = 0;
+}
+
+void ViseGame::block_controls()
+{
+    for (const int32_t group : {0, 2})
+        for (const uint32_t action : kBlockedHashes.h)
+            inv_.call<void>(kDisableControlAction, group, action, true);
 }
 
 } // namespace vimp

@@ -74,8 +74,10 @@ void Session::disconnect(IGame* game, const std::string& why)
 void Session::clear_world(IGame* game)
 {
     if (game && game->ready()) {
-        for (auto& [id, r] : remotes_)
+        for (auto& [id, r] : remotes_) {
             despawn_remote(*game, r);
+            remove_blip(*game, r);
+        }
         for (auto& [id, v] : vehicles_)
             despawn_vehicle(*game, v);
     }
@@ -284,8 +286,10 @@ void Session::on_message(IGame& game, const Message& msg, double now)
     } else if (auto* m = std::get_if<PlayerLeave>(&msg)) {
         auto it = remotes_.find(m->id);
         if (it != remotes_.end()) {
-            if (game.ready())
+            if (game.ready()) {
                 despawn_remote(game, it->second);
+                remove_blip(game, it->second);
+            }
             remotes_.erase(it);
         }
     } else if (auto* m = std::get_if<PlayerState>(&msg)) {
@@ -605,6 +609,17 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
             r.ped = {};
             r.spawn = Remote::Spawn::None;
         }
+        if (cfg_.map_blips) {
+            Vec3f at = sample->pos;
+            if (r.spawn == Remote::Spawn::Ready && r.ped.valid()) {
+                const Vec3f p = game.entity_pos(r.ped);
+                if (finite(p))
+                    at = p;
+            }
+            update_blip(game, r, at, now);
+        } else if (r.blip != 0) {
+            remove_blip(game, r);
+        }
         if (r.distance > cfg_.stream_out_m) {
             if (r.ped.valid())
                 despawn_remote(game, r);
@@ -765,6 +780,32 @@ void Session::despawn_remote(IGame& game, Remote& r)
     }
     r.ped = {};
     r.spawn = Remote::Spawn::None;
+}
+
+void Session::update_blip(IGame& game, Remote& r, Vec3f pos, double now)
+{
+    if (!finite(pos))
+        return;
+    if (r.blip == 0) {
+        if (now < r.blip_retry_ms)
+            return;
+        r.blip = game.blip_create(pos);
+        if (r.blip == 0) {
+            r.blip_retry_ms = now + 5000;
+            log(game, LogLevel::Warn, "no se pudo crear el punto en el mapa para " + r.name);
+        } else {
+            log(game, LogLevel::Info, "punto en el mapa para " + r.name);
+        }
+        return;
+    }
+    game.blip_move(r.blip, pos);
+}
+
+void Session::remove_blip(IGame& game, Remote& r)
+{
+    if (r.blip != 0)
+        game.blip_remove(r.blip);
+    r.blip = 0;
 }
 
 // ---------------------------------------------------------------------------

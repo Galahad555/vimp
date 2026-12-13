@@ -101,6 +101,14 @@ public:
     virtual void apply_world(const WorldState& w, bool set_clock, bool set_weather) = 0;
     virtual std::optional<ScreenPoint> world_to_screen(Vec3f pos) = 0;
 
+    // Map / minimap markers (blip handles are 4-byte ints; 0 = none).
+    virtual int32_t blip_create(Vec3f pos) = 0;
+    virtual void blip_move(int32_t blip, Vec3f pos) = 0;
+    virtual void blip_remove(int32_t& blip) = 0;
+
+    // Keeps the player from acting this frame (call every tick while our UI takes the keys).
+    virtual void block_controls() = 0;
+
     virtual void log(LogLevel level, const std::string& text) = 0;
 };
 

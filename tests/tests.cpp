@@ -395,12 +395,22 @@ static void test_session(uint16_t port, bool verbose)
     }));
     CHECK(!rig.b.name_tags().empty());
 
+    // --- Map dots: each sees the other as one blip near the other's position.
+    CHECK(rig.ga.blips.size() == 1 && rig.gb.blips.size() == 1);
+    if (rig.gb.blips.size() == 1) {
+        const float err = length(rig.gb.blips.begin()->second - rig.ga.me().pos);
+        std::printf("  punto en el mapa de B: a %.2f m de A\n", err);
+        CHECK_MSG(err < 5.0f, "error %.2f m", err);
+    }
+
     // --- A leaves: B removes A's ped; the car B drives stays.
     rig.a.disconnect(&rig.ga, "prueba");
     CHECK(rig.wait(3000, [&] { return rig.b.players().size() == 1; }));
     rig.run(300);
     CHECK(rig.gb.peds_with_model(placeholder).empty());
     CHECK(rig.gb.ents.count(replica_id) == 1);
+    CHECK(rig.gb.blips.empty());
+    CHECK(rig.ga.blips.empty());
     // A cleaned its own world: no copies left behind.
     CHECK(rig.ga.peds_with_model(placeholder).empty());
 

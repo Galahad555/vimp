@@ -7,17 +7,42 @@
 
 namespace vimp {
 
+// A key with optional modifiers, e.g. F8 or Ctrl+T (Windows virtual-key codes).
+struct Hotkey {
+    uint32_t vk = 0;
+    bool ctrl = false;
+    bool shift = false;
+    bool alt = false;
+
+    bool operator==(const Hotkey&) const = default;
+    bool valid() const { return vk != 0; }
+    // "Ctrl+Shift+T", "F8", "Num 5"...
+    std::string to_string() const;
+    // Accepts the names to_string writes, and plain hex codes (0x77) from older files.
+    static Hotkey parse(const std::string& text);
+};
+
+// Name of a virtual key ("F8", "T", "Espacio"...).
+std::string key_name(uint32_t vk);
+// True for Shift / Ctrl / Alt / Windows keys, which cannot be a hotkey alone.
+bool is_modifier_key(uint32_t vk);
+
 struct PluginConfig {
     std::string name = "Jugador";
     std::string last_host;              // "ip" or "ip:port"
     uint16_t port = 7777;
     std::string server_name;            // empty = "Partida de <name>"
     int max_players = 8;
-    uint32_t menu_key = 0x77;           // F8
-    uint32_t chat_key = 0x54;           // T
+    Hotkey menu_key{0x77};              // F8
+    Hotkey chat_key{0x54};              // T
     uint64_t ped_model = 0x6CDD53B4F85A54FCULL;
     bool sync_world = true;
-    bool debug_overlay = true;          // H1: show the local player's numbers on screen
+    bool debug_overlay = false;         // H1: show the local player's numbers on screen
+    bool show_status = false;           // keep the status line at the top on all the time
+    bool map_blips = true;              // other players as dots on the map
+    uint32_t blip_style = 0x1857A152u;  // blip_style_objective
+    uint32_t blip_colour = 0x20D8288Eu; // COLOR_BLUE
+    float blip_scale = 0.9f;
     bool name_tags = true;
     std::string auto_connect;           // "ip[:port]" or "lan" to join on start
     float ui_scale = 1.0f;

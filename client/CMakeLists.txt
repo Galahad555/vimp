@@ -2,6 +2,7 @@
 add_library(vimp_client_core STATIC src/session.cpp)
 target_include_directories(vimp_client_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(vimp_client_core PUBLIC vimp_net)
+target_compile_definitions(vimp_client_core PUBLIC VIMP_SESSION_VERSION="${VIMP_VERSION_STRING}")
 vimp_warnings(vimp_client_core)
 
 if(VIMP_BUILD_PLUGIN)
@@ -9,7 +10,8 @@ if(VIMP_BUILD_PLUGIN)
         src/plugin.cpp
         src/vise_game_impl.cpp
         src/ui.cpp
-        src/config.cpp)
+        src/config.cpp
+        src/key_guard.cpp)
     target_include_directories(vimp-client PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${PROJECT_SOURCE_DIR}/third_party/vise/include)

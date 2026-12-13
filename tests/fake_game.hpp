@@ -269,6 +269,26 @@ public:
         }
     }
     std::optional<ScreenPoint> world_to_screen(Vec3f) override { return ScreenPoint{0.5f, 0.5f}; }
+    int32_t blip_create(Vec3f pos) override
+    {
+        const int32_t id = next_blip++;
+        blips[id] = pos;
+        return id;
+    }
+    void blip_move(int32_t blip, Vec3f pos) override
+    {
+        if (blips.count(blip))
+            blips[blip] = pos;
+    }
+    void blip_remove(int32_t& blip) override
+    {
+        blips.erase(blip);
+        blip = 0;
+    }
+    void block_controls() override { ++blocked_frames; }
+    std::map<int32_t, Vec3f> blips;
+    int32_t next_blip = 1;
+    int blocked_frames = 0;
     void log(LogLevel, const std::string& text) override
     {
         logs.push_back(text);

@@ -25,8 +25,21 @@ Instalar (en cualquier emulador)
 
 Abrir el menu de vimp
   - F8, o VISE Menu -> "Extensiones" -> "vimp - Multijugador" (todo lo mismo esta ahi).
-  - Old Wolf usa F8 para su propio menu: ahi abri VISE Menu con F4 y usa la pagina de
-    vimp, o cambia la tecla en plugins\vimp.ini, por ejemplo menu_key=0x76 (F7).
+  - Mientras el menu o el chat estan abiertos, el juego no recibe el teclado
+    (tu personaje no camina ni pega mientras escribis).
+  - Old Wolf usa F8 para su propio menu: ahi abri VISE Menu con F4 -> pagina de vimp ->
+    "Abrir el menu de vimp en pantalla", y cambia la tecla (ver abajo).
+
+Cambiar las teclas
+  - En el menu de vimp: "Tecla del menu" o "Tecla del chat", Enter, y apreta la tecla
+    nueva. Se puede con Ctrl, Alt o Shift (por ejemplo Ctrl+T). Esc cancela.
+  - Tambien en plugins\vimp.ini: menu_key=F7, chat_key=Ctrl+T
+
+Que se ve en pantalla
+  - El texto de estado de arriba aparece solo un rato al abrir el juego y al
+    conectarte o desconectarte. Si lo queres siempre: menu -> "Texto de estado arriba siempre".
+  - Los otros jugadores aparecen como un punto azul en el minimapa y en el mapa.
+    Se apaga en el menu -> "Jugadores en el mapa".
 
 Jugar en LAN (sin abrir puertos)
   - Si estan en la misma casa/red, o los dos usan Radmin VPN o Hamachi en la misma red:
@@ -35,7 +48,7 @@ Jugar en LAN (sin abrir puertos)
     2. El otro aprieta F8 -> "Buscar partidas en la LAN", elige la partida y Enter.
     3. Si no aparece, "Unirse por IP" y escribi la IP que el host ve en su menu
        (con Radmin VPN es la IP 26.x.x.x).
-  - T abre el chat, Enter lo manda, Esc lo cierra.
+  - T abre el chat (o la tecla que elijas), Enter lo manda, Esc lo cierra.
 
 Probar solo, con un bot
   1. En el juego: F8 -> "Hostear partida (LAN)".

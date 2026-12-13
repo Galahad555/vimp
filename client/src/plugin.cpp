@@ -1,6 +1,7 @@
 // vimp-client.asi: the VISE native plugin. Wires the game (ViseGame), the session,
 // the embedded server (when hosting) and the UI together.
 #include "config.hpp"
+#include "key_guard.hpp"
 #include "ui.hpp"
 #include "vise_game_impl.hpp"
 #include "vise_menu_ext_abi.h"
@@ -150,6 +151,10 @@ struct Plugin {
     }
 
     // Our page inside VISE Menu (works even when VISE cannot draw a HUD for us).
+    KeyGuard key_guard;
+    bool input_blocked = false;
+    double block_controls_until = 0;
+
     struct MenuPage {
         const vise_menu_ext_v1* ext = nullptr;
         bool attached = false;
@@ -157,7 +162,8 @@ struct Plugin {
         double next_try_ms = 0;
         double next_refresh_ms = 0;
         vise_menu_ext_handle_t submenu = 0, status = 0, ips = 0, players = 0, search = 0, host = 0,
-                               join_last = 0, leave = 0, debug = 0;
+                               join_last = 0, leave = 0, debug = 0, status_line = 0,
+                               blips = 0, open_panel = 0;
         vise_menu_ext_handle_t lan[6] = {};
         std::vector<vise_menu_ext_handle_t> all;
     } menu;
@@ -308,6 +314,29 @@ void VISE_CALL menu_debug(void*, int32_t on)
     });
 }
 
+void VISE_CALL menu_status_line(void*, int32_t on)
+{
+    g->post([on] {
+        g->cfg.show_status = on != 0;
+        save_config();
+    });
+}
+void VISE_CALL menu_blips(void*, int32_t on)
+{
+    g->post([on] {
+        g->cfg.map_blips = on != 0;
+        g->session->config().map_blips = g->cfg.map_blips;
+        save_config();
+    });
+}
+void VISE_CALL menu_open_panel(void*)
+{
+    g->post([] {
+        if (!g->ui->panel_open())
+            g->ui->toggle_panel();
+    });
+}
+
 void try_attach_menu(double now)
 {
     auto& m = g->menu;
@@ -354,6 +383,17 @@ void try_attach_menu(double now)
     ext->register_action(kMenuPage, "Desconectar / cerrar partida", "Sale de la partida (o la cierra si sos el host).",
                          &menu_leave, nullptr, &m.leave);
     add(m.leave);
+    ext->register_action(kMenuPage, "Abrir el menu de vimp en pantalla",
+                         "Abre el mismo menu que la tecla del menu (ahi tambien se cambian las teclas).",
+                         &menu_open_panel, nullptr, &m.open_panel);
+    add(m.open_panel);
+    ext->register_toggle(kMenuPage, "Texto de estado arriba siempre",
+                         "Si esta apagado, el texto de arriba a la izquierda aparece solo un rato al conectar.",
+                         g->cfg.show_status ? 1 : 0, &menu_status_line, nullptr, &m.status_line);
+    add(m.status_line);
+    ext->register_toggle(kMenuPage, "Jugadores en el mapa", "Muestra a los otros jugadores como un punto azul.",
+                         g->cfg.map_blips ? 1 : 0, &menu_blips, nullptr, &m.blips);
+    add(m.blips);
     ext->register_toggle(kMenuPage, "Datos del jugador en pantalla", "Posicion, rumbo, velocidad y vehiculo (prueba H1).",
                          g->cfg.debug_overlay ? 1 : 0, &menu_debug, nullptr, &m.debug);
     add(m.debug);
@@ -429,6 +469,9 @@ UiActions make_actions()
     a.join = join;
     a.disconnect = [] { g->session->disconnect(g->game.get(), "te desconectaste"); };
     a.save_config = save_config;
+    a.apply_config = [] {
+        g->session->config().map_blips = g->cfg.map_blips;
+    };
     return a;
 }
 
@@ -472,6 +515,8 @@ void poll_keyboard()
             ev.vk = static_cast<uint32_t>(vk);
             ev.down = true;
             ev.shift = (state[VK_SHIFT] & 0x80) != 0;
+            ev.ctrl = (state[VK_CONTROL] & 0x80) != 0;
+            ev.alt = (state[VK_MENU] & 0x80) != 0;
             ev.ch = char_for_key(static_cast<uint32_t>(vk), state);
             g->ui->push_key(ev);
         }
@@ -489,6 +534,9 @@ void VISE_CALL on_key(void*, uint32_t vk, int32_t down, uint32_t modifiers)
         ev.vk = vk;
         ev.down = down != 0;
         ev.shift = (modifiers & VISE_KEY_MOD_SHIFT) != 0;
+        ev.ctrl = (modifiers & VISE_KEY_MOD_CTRL) != 0;
+        ev.alt = (modifiers & VISE_KEY_MOD_ALT) != 0;
+        ev.repeat = (modifiers & VISE_KEY_MOD_REPEAT) != 0;
 #ifdef _WIN32
         if (ev.down) {
             BYTE state[256] = {};
@@ -589,6 +637,18 @@ void VISE_CALL on_tick(void*, double)
         g->session->tick(*g->game, now);
         UiActions actions = make_actions();
         g->ui->tick(*g->session, model, actions, now);
+
+        // While the menu or the chat is open the game must not get the keys:
+        // hide the keyboard from the runner and switch off the player's controls.
+        const bool block = g->ui->wants_input();
+        if (block != g->input_blocked) {
+            g->input_blocked = block;
+            g->key_guard.set_active(block);
+            if (!block)
+                g->block_controls_until = now + 300;   // let Enter / Esc be released first
+        }
+        if (ready && (block || now < g->block_controls_until))
+            g->game->block_controls();
     } catch (const std::exception& e) {
         if (g)
             g->log(LogLevel::Error, std::string("excepcion en tick: ") + e.what());
@@ -668,6 +728,9 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         sc.remote_ped_model = g->cfg.ped_model;
         sc.sync_world = g->cfg.sync_world;
         sc.mod_version = VIMP_VERSION;
+        sc.map_blips = g->cfg.map_blips;
+        g->game->set_blip_look(g->cfg.blip_style, g->cfg.blip_colour, g->cfg.blip_scale);
+        g->log(LogLevel::Info, "bloqueo de teclado para el juego: " + g->key_guard.install());
         g->session = std::make_unique<Session>(sc);
         g->ui = std::make_unique<Ui>(g->cfg);
 
@@ -705,6 +768,7 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
         if (vise_handle_valid(g->tick))
             (void)g->host.unregister_tick(g->tick);
         detach_menu();
+        g->key_guard.uninstall();
         if (g->session)
             g->session->disconnect(nullptr, "el juego se cerro");
         if (g->server) {

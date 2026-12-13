@@ -145,6 +145,13 @@ std::vector<Ui::RowDef> Ui::rows(const Session& session, const UiModel& model) c
     } else {
         r.push_back({Row::Disconnect, model.hosting ? "Cerrar mi partida" : "Desconectarme"});
     }
+    const auto key_label = [&](Capture c, const Hotkey& k) {
+        return capture_ == c ? std::string("(apreta la tecla nueva, Esc cancela)") : k.to_string();
+    };
+    r.push_back({Row::MenuKey, "Tecla del menu: " + key_label(Capture::Menu, cfg_.menu_key)});
+    r.push_back({Row::ChatKey, "Tecla del chat: " + key_label(Capture::Chat, cfg_.chat_key)});
+    r.push_back({Row::Status, std::string("Texto de estado arriba siempre: ") + (cfg_.show_status ? "SI" : "NO")});
+    r.push_back({Row::Blips, std::string("Jugadores en el mapa: ") + (cfg_.map_blips ? "SI" : "NO")});
     r.push_back({Row::Debug, std::string("Datos del jugador en pantalla: ") + (cfg_.debug_overlay ? "SI" : "NO")});
     return r;
 }
@@ -182,6 +189,24 @@ void Ui::activate(const RowDef& row, Session& session, const UiModel& model, UiA
         else if (actions.disconnect)
             actions.disconnect();
         break;
+    case Row::MenuKey:
+        capture_ = Capture::Menu;
+        break;
+    case Row::ChatKey:
+        capture_ = Capture::Chat;
+        break;
+    case Row::Status:
+        cfg_.show_status = !cfg_.show_status;
+        if (actions.save_config)
+            actions.save_config();
+        break;
+    case Row::Blips:
+        cfg_.map_blips = !cfg_.map_blips;
+        if (actions.apply_config)
+            actions.apply_config();
+        if (actions.save_config)
+            actions.save_config();
+        break;
     case Row::Debug:
         cfg_.debug_overlay = !cfg_.debug_overlay;
         if (actions.save_config)
@@ -191,10 +216,44 @@ void Ui::activate(const RowDef& row, Session& session, const UiModel& model, UiA
     (void)session;
 }
 
+namespace {
+bool matches(const KeyEvent& ev, const Hotkey& k)
+{
+    return k.valid() && ev.vk == k.vk && ev.ctrl == k.ctrl && ev.alt == k.alt && ev.shift == k.shift;
+}
+} // namespace
+
 void Ui::handle_key(const KeyEvent& ev, Session& session, const UiModel& model, UiActions& actions)
 {
-    if (!ev.down)
+    if (!ev.down || (ev.repeat && !(chat_open_ || editing_ != Field::None)))
         return;
+
+    // Waiting for a new hotkey.
+    if (capture_ != Capture::None) {
+        if (is_modifier_key(ev.vk))
+            return;
+        if (ev.vk == kVkEsc) {
+            capture_ = Capture::None;
+            return;
+        }
+        if (ev.vk == kVkEnter || ev.vk == kVkUp || ev.vk == kVkDown || ev.vk == kVkBack) {
+            notify("Esa tecla se usa para moverse en el menu, elegi otra", now_);
+            return;
+        }
+        Hotkey k{ev.vk, ev.ctrl, ev.shift, ev.alt};
+        Hotkey& target = capture_ == Capture::Menu ? cfg_.menu_key : cfg_.chat_key;
+        const Hotkey& other = capture_ == Capture::Menu ? cfg_.chat_key : cfg_.menu_key;
+        if (k == other) {
+            notify(k.to_string() + " ya se usa para otra cosa", now_);
+            return;
+        }
+        target = k;
+        capture_ = Capture::None;
+        notify("Listo: " + k.to_string(), now_);
+        if (actions.save_config)
+            actions.save_config();
+        return;
+    }
 
     // Typing into a field.
     if (chat_open_ || editing_ != Field::None) {
@@ -245,7 +304,7 @@ void Ui::handle_key(const KeyEvent& ev, Session& session, const UiModel& model, 
         return;
     }
 
-    if (ev.vk == cfg_.menu_key) {
+    if (matches(ev, cfg_.menu_key)) {
         panel_open_ = !panel_open_;
         selected_ = 0;
         return;
@@ -264,7 +323,7 @@ void Ui::handle_key(const KeyEvent& ev, Session& session, const UiModel& model, 
         }
         return;
     }
-    if (ev.vk == cfg_.chat_key && session.state() == SessionState::Online) {
+    if (matches(ev, cfg_.chat_key) && session.state() == SessionState::Online) {
         chat_open_ = true;
         edit_.clear();
     }
@@ -272,6 +331,7 @@ void Ui::handle_key(const KeyEvent& ev, Session& session, const UiModel& model, 
 
 void Ui::tick(Session& session, const UiModel& model, UiActions& actions, double now)
 {
+    now_ = now;
     std::vector<KeyEvent> keys;
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -290,12 +350,23 @@ void Ui::build(const Session& session, const UiModel& model, double now)
     std::vector<DrawCmd> out;
     const float s = cfg_.ui_scale;
 
-    // Status line, top left.
-    {
+    // Status line, top left. Shown for a while after the game starts and after
+    // each change (connecting, online, offline), always while connecting, or all
+    // the time if the player wants it.
+    if (status_until_ < 0)
+        status_until_ = now + 20000;
+    if (session.state() != last_state_) {
+        last_state_ = session.state();
+        status_until_ = now + 8000;
+    }
+    const bool show_status = cfg_.show_status || panel_open_ || now < status_until_ ||
+                             session.state() == SessionState::Connecting ||
+                             session.state() == SessionState::Reconnecting;
+    if (show_status) {
         std::string status;
         switch (session.state()) {
         case SessionState::Offline:
-            status = "vimp " + model.version + " - F8: jugar online";
+            status = "vimp " + model.version + " - " + cfg_.menu_key.to_string() + ": jugar online";
             if (!session.last_error().empty())
                 status += "  (" + session.last_error() + ")";
             break;
@@ -305,7 +376,8 @@ void Ui::build(const Session& session, const UiModel& model, double now)
             break;
         case SessionState::Online:
             status = "vimp - " + session.server_name() + " - " + std::to_string(session.players().size()) +
-                     " jugadores - ping " + std::to_string(session.rtt_ms()) + " ms - T: chat, F8: menu";
+                     " jugadores - ping " + std::to_string(session.rtt_ms()) + " ms - " + cfg_.chat_key.to_string() +
+                     ": chat, " + cfg_.menu_key.to_string() + ": menu";
             break;
         }
         if (model.hosting)
@@ -316,7 +388,7 @@ void Ui::build(const Session& session, const UiModel& model, double now)
 
     // H1 debug overlay: what the plugin reads from the game.
     if (cfg_.debug_overlay) {
-        float y = 48 * s;
+        float y = (show_status ? 48 : 10) * s;
         rect(out, 12, y, 520 * s, 150 * s, 0, 0, 0, 0.45f);
         y += 6;
         const auto& lp = model.local;
@@ -431,8 +503,9 @@ void Ui::build(const Session& session, const UiModel& model, double now)
             y += 26 * s;
         }
         text(out, x0 + 16, y,
-             editing_ != Field::None ? "Escribi y Enter para confirmar, Esc para cancelar"
-                                     : "Flechas para elegir, Enter para aceptar, F8 o Esc para cerrar",
+             editing_ != Field::None ? std::string("Escribi y Enter para confirmar, Esc para cancelar")
+                                     : "Flechas para elegir, Enter para aceptar, " + cfg_.menu_key.to_string() +
+                                           " o Esc para cerrar",
              0.75f * s, 0.7f, 0.7f, 0.7f);
     }
 
