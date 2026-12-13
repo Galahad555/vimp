@@ -74,6 +74,9 @@ public:
 
     SessionState state() const { return state_; }
     std::string status_text() const;
+    // Time spent in each part of the last ~10 s of ticks, for the log
+    // ("perf: ..."); resets on read.
+    std::string take_perf_report();
     const std::string& last_error() const { return last_error_; }
     uint16_t my_id() const { return my_id_; }
     const std::string& server_name() const { return server_name_; }
@@ -131,6 +134,8 @@ private:
         // map marker
         int32_t blip = 0;
         double blip_retry_ms = 0;
+        double blip_next_move_ms = 0;
+        Vec3f blip_pos;
     };
     struct NetVehicle {
         uint16_t net_id = 0;
@@ -204,6 +209,16 @@ private:
     bool world_from_server_ = false;
     std::deque<ChatLine> chat_;
     std::vector<NameTag> name_tags_;
+    struct PerfSlot {
+        double total_ms = 0;
+        double max_ms = 0;
+        int calls = 0;
+    };
+    std::map<std::string, PerfSlot> perf_;
+    int perf_ticks_ = 0;
+    void perf_add(const char* what, double ms);
+    bool blips_disabled_slow_ = false;
+    double outfit_read_interval_ms_ = 2000;
     std::vector<uint64_t> my_outfit_;          // last sent
     std::vector<uint64_t> my_outfit_candidate_;
     uint16_t my_outfit_rev_ = 0;

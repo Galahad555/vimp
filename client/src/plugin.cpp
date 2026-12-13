@@ -152,6 +152,9 @@ struct Plugin {
 
     // Our page inside VISE Menu (works even when VISE cannot draw a HUD for us).
     KeyGuard key_guard;
+    double tick_total_ms = 0;
+    double tick_max_ms = 0;
+    int tick_count = 0;
     bool input_blocked = false;
     double block_controls_until = 0;
 
@@ -613,6 +616,17 @@ void VISE_CALL on_tick(void*, double)
                               lp.pos.x, lp.pos.y, lp.pos.z, length(lp.vel), lp.vehicle.valid() ? "si" : "no",
                               lp.seat, g->session->status_text().c_str());
                 g->log(LogLevel::Debug, buf);
+                const std::string perf = g->session->take_perf_report();
+                if (!perf.empty())
+                    g->log(LogLevel::Debug, perf);
+                if (g->tick_count > 0) {
+                    std::snprintf(buf, sizeof(buf), "tick de vimp: %.2f ms promedio, max %.1f ms (%d ticks)",
+                                  g->tick_total_ms / g->tick_count, g->tick_max_ms, g->tick_count);
+                    g->log(LogLevel::Debug, buf);
+                }
+                g->tick_total_ms = 0;
+                g->tick_max_ms = 0;
+                g->tick_count = 0;
             }
             if (!g->auto_connect_done && !g->cfg.auto_connect.empty()) {
                 g->auto_connect_done = true;
@@ -649,6 +663,10 @@ void VISE_CALL on_tick(void*, double)
         }
         if (ready && (block || now < g->block_controls_until))
             g->game->block_controls();
+        const double spent = now_ms_f() - now;
+        g->tick_total_ms += spent;
+        g->tick_max_ms = std::max(g->tick_max_ms, spent);
+        ++g->tick_count;
     } catch (const std::exception& e) {
         if (g)
             g->log(LogLevel::Error, std::string("excepcion en tick: ") + e.what());

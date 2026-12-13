@@ -12,7 +12,6 @@ constexpr double kSpawnFindTimeoutMs = 6000;
 constexpr double kRetaskIntervalMs = 250;
 constexpr double kSeatRetryMs = 1000;
 constexpr double kWorldSendMs = 5000;
-constexpr double kOutfitReadMs = 2000;
 constexpr double kDressTimeoutMs = 8000;
 constexpr double kReconnectDelayMs = 3000;
 constexpr int kMaxReconnects = 5;
@@ -226,13 +225,49 @@ void Session::tick(IGame& game, double now)
     if (!me.valid)
         return;
 
-    manage_local_vehicle(game, me, now);
-    send_local_state(game, me, now);
-    send_local_outfit(game, me, now);
-    update_vehicles(game, me, now);
-    update_remotes(game, me, now);
-    sync_world(game, now);
-    build_name_tags(game, me);
+    ++perf_ticks_;
+    auto timed = [&](const char* what, auto&& fn) {
+        const double t0 = now_ms_f();
+        fn();
+        perf_add(what, now_ms_f() - t0);
+    };
+    timed("vehiculo propio", [&] { manage_local_vehicle(game, me, now); });
+    timed("enviar estado", [&] { send_local_state(game, me, now); });
+    timed("leer ropa", [&] { send_local_outfit(game, me, now); });
+    timed("vehiculos", [&] { update_vehicles(game, me, now); });
+    timed("jugadores", [&] { update_remotes(game, me, now); });
+    timed("mundo", [&] { sync_world(game, now); });
+    timed("nombres", [&] { build_name_tags(game, me); });
+}
+
+void Session::perf_add(const char* what, double ms)
+{
+    PerfSlot& p = perf_[what];
+    p.total_ms += ms;
+    p.max_ms = std::max(p.max_ms, ms);
+    ++p.calls;
+}
+
+std::string Session::take_perf_report()
+{
+    std::string out;
+    if (perf_ticks_ == 0)
+        return out;
+    char buf[160];
+    double total = 0;
+    for (const auto& [name, p] : perf_)
+        total += p.total_ms;
+    std::snprintf(buf, sizeof(buf), "perf (%d ticks): total %.2f ms/tick", perf_ticks_, total / perf_ticks_);
+    out = buf;
+    for (const auto& [name, p] : perf_) {
+        if (p.total_ms / perf_ticks_ < 0.05 && p.max_ms < 2.0)
+            continue;
+        std::snprintf(buf, sizeof(buf), " | %s %.2f ms (max %.1f)", name.c_str(), p.total_ms / perf_ticks_, p.max_ms);
+        out += buf;
+    }
+    perf_.clear();
+    perf_ticks_ = 0;
+    return out;
 }
 
 void Session::handle_events(IGame& game, double now)
@@ -628,7 +663,7 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
             r.ped = {};
             r.spawn = Remote::Spawn::None;
         }
-        if (cfg_.map_blips) {
+        if (cfg_.map_blips && !blips_disabled_slow_) {
             Vec3f at = sample->pos;
             if (r.spawn == Remote::Spawn::Ready && r.ped.valid()) {
                 const Vec3f p = game.entity_pos(r.ped);
@@ -817,8 +852,15 @@ void Session::send_local_outfit(IGame& game, const LocalPlayer& me, double now)
 {
     if (!cfg_.sync_outfits || now < next_outfit_read_ms_ || !game.outfit_supported())
         return;
-    next_outfit_read_ms_ = now + kOutfitReadMs;
+    next_outfit_read_ms_ = now + outfit_read_interval_ms_;
+    const double t0 = now_ms_f();
     auto items = game.read_outfit(me.ped);
+    const double read_ms = now_ms_f() - t0;
+    if (read_ms > 15.0 && outfit_read_interval_ms_ < 15000) {
+        outfit_read_interval_ms_ = 15000;
+        log(game, LogLevel::Warn, "leer la ropa tardo " + std::to_string(static_cast<int>(read_ms)) +
+                                      " ms: la leo cada 15 s en vez de cada 2 s");
+    }
     if (!items || items->empty())
         return;
     std::sort(items->begin(), items->end());
@@ -897,7 +939,14 @@ void Session::update_blip(IGame& game, Remote& r, Vec3f pos, double now)
     if (r.blip == 0) {
         if (now < r.blip_retry_ms)
             return;
+        const double t0 = now_ms_f();
         r.blip = game.blip_create(pos);
+        const double ms = now_ms_f() - t0;
+        perf_add("crear punto", ms);
+        r.blip_pos = pos;
+        r.blip_next_move_ms = now + 250;
+        if (ms > 50.0)
+            log(game, LogLevel::Warn, "crear el punto del mapa tardo " + std::to_string(static_cast<int>(ms)) + " ms");
         if (r.blip == 0) {
             r.blip_retry_ms = now + 5000;
             log(game, LogLevel::Warn, "no se pudo crear el punto en el mapa para " + r.name);
@@ -906,7 +955,25 @@ void Session::update_blip(IGame& game, Remote& r, Vec3f pos, double now)
         }
         return;
     }
+    // Move the dot at most 4 times a second and only when it really moved.
+    if (now < r.blip_next_move_ms || dist(pos, r.blip_pos) < 1.5f)
+        return;
+    r.blip_next_move_ms = now + 250;
+    r.blip_pos = pos;
+    const double t0 = now_ms_f();
     game.blip_move(r.blip, pos);
+    const double ms = now_ms_f() - t0;
+    perf_add("punto del mapa", ms);
+    if (ms > 20.0) {
+        // The game took too long to move a map dot: turn the dots off instead of
+        // dropping frames (seen as 1-3 fps with 0.2.0 on some setups).
+        blips_disabled_slow_ = true;
+        for (auto& [id, other] : remotes_)
+            remove_blip(game, other);
+        log(game, LogLevel::Warn,
+            "mover el punto del mapa tardo " + std::to_string(static_cast<int>(ms)) +
+                " ms: apago los puntos del mapa para no trabar el juego");
+    }
 }
 
 void Session::remove_blip(IGame& game, Remote& r)
