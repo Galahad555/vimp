@@ -1,0 +1,185 @@
+// Client-side multiplayer session: talks to the server through NetClient and keeps
+// the game world in sync through IGame. Game-independent so it runs in tests.
+#pragma once
+
+#include "vimp/game.hpp"
+#include "vimp/interp.hpp"
+#include "vimp/net.hpp"
+#include "vimp/proto.hpp"
+
+#include <deque>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace vimp {
+
+struct SessionConfig {
+    std::string name = "Jugador";
+    // Placeholder ped for remote players (Navy Pilot: rare in the streets, so the
+    // spawn search does not grab an ambient ped by mistake).
+    uint64_t remote_ped_model = 0x6CDD53B4F85A54FCULL;
+    std::vector<uint64_t> fallback_ped_models = {0xA5624D7F943BF2D0ULL /* park ranger */,
+                                                 0x903978ED51A7B94AULL /* EMT */};
+    float stream_in_m = 300.f;      // create remote entities closer than this
+    float stream_out_m = 350.f;     // delete them farther than this
+    double interp_delay_ms = 100.0;
+    double send_interval_ms = 50.0; // 20 Hz
+    bool sync_world = true;
+    std::string mod_version = "0.1.0";
+};
+
+struct ChatLine {
+    std::string from;   // empty = server
+    std::string text;
+    double time_ms = 0;
+};
+
+struct PlayerInfo {
+    uint16_t id = 0;
+    std::string name;
+    uint16_t ping_ms = 0;
+    bool spawned = false;
+    float distance = -1.f;
+    bool in_vehicle = false;
+};
+
+struct NameTag {
+    ScreenPoint at;
+    std::string name;
+    float distance = 0.f;
+};
+
+enum class SessionState { Offline, Connecting, Online, Reconnecting };
+
+class Session {
+public:
+    explicit Session(SessionConfig cfg);
+    ~Session();
+
+    void connect(const std::string& host, uint16_t port);
+    void disconnect(IGame* game, const std::string& why = "desconectado");
+    // Call every game tick from the script thread.
+    void tick(IGame& game, double now_ms);
+    void send_chat(const std::string& text);
+
+    SessionState state() const { return state_; }
+    std::string status_text() const;
+    const std::string& last_error() const { return last_error_; }
+    uint16_t my_id() const { return my_id_; }
+    const std::string& server_name() const { return server_name_; }
+    std::string server_address() const { return host_ + ":" + std::to_string(port_); }
+    uint32_t rtt_ms() const { return net_ ? net_->rtt_ms() : 0; }
+    std::vector<PlayerInfo> players() const;
+    const std::deque<ChatLine>& chat() const { return chat_; }
+    const std::vector<NameTag>& name_tags() const { return name_tags_; }
+    std::size_t networked_vehicle_count() const { return vehicles_.size(); }
+    SessionConfig& config() { return cfg_; }
+
+    // For tests and diagnostics.
+    struct RemoteDebug {
+        bool spawned;
+        EntityRef ped;
+        Vec3f target;
+    };
+    std::optional<RemoteDebug> remote_debug(uint16_t id) const;
+    std::optional<EntityRef> vehicle_entity(uint16_t net_id) const;
+    std::optional<uint16_t> vehicle_owner(uint16_t net_id) const;
+
+private:
+    struct Remote {
+        uint16_t id = 0;
+        std::string name;
+        uint16_t ping_ms = 0;
+        InterpBuffer<PlayerState> buf;
+        EntityRef ped;
+        // spawn state
+        enum class Spawn { None, WaitModel, Requested, Ready } spawn = Spawn::None;
+        uint64_t model = 0;
+        double spawn_started_ms = 0;
+        double spawn_requested_ms = 0;
+        Vec3f spawn_pos;
+        int spawn_failures = 0;
+        double retry_after_ms = 0;
+        // movement state
+        Vec3f last_target;
+        double last_task_ms = -1e9;
+        float last_blend = -1.f;
+        bool standing = false;
+        double last_seat_try_ms = -1e9;
+        float distance = -1.f;
+    };
+    struct NetVehicle {
+        uint16_t net_id = 0;
+        uint16_t owner = 0;
+        uint64_t model = 0;
+        Vec3f pos;
+        Vec3f rot;
+        EntityRef entity;
+        bool local_origin = false;   // this car came from our own world (we claimed it)
+        InterpBuffer<VehicleState> buf;
+        enum class Spawn { None, WaitModel, Requested, Ready } spawn = Spawn::None;
+        double spawn_started_ms = 0;
+        double spawn_requested_ms = 0;
+        int spawn_failures = 0;
+        double retry_after_ms = 0;
+        double last_state_sent_ms = -1e9;
+        double last_claim_ms = -1e9;
+        Vec3f prev_rot;
+        double prev_rot_ms = 0;
+    };
+
+    void handle_events(IGame& game, double now);
+    void on_message(IGame& game, const Message& msg, double now);
+    void send_local_state(IGame& game, const LocalPlayer& me, double now);
+    void manage_local_vehicle(IGame& game, const LocalPlayer& me, double now);
+    void update_remotes(IGame& game, const LocalPlayer& me, double now);
+    void update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, double now);
+    void update_remote_motion(IGame& game, Remote& r, const PlayerState& s, double now);
+    void update_vehicles(IGame& game, const LocalPlayer& me, double now);
+    void update_vehicle_spawn(IGame& game, NetVehicle& v, double now);
+    void despawn_remote(IGame& game, Remote& r);
+    void despawn_vehicle(IGame& game, NetVehicle& v);
+    void clear_world(IGame* game);
+    void sync_world(IGame& game, double now);
+    void build_name_tags(IGame& game, const LocalPlayer& me);
+    std::vector<EntityRef> known_entities(const LocalPlayer& me) const;
+    uint64_t pick_ped_model(IGame& game);
+    NetVehicle* vehicle_by_entity(EntityRef e);
+    void add_chat(const std::string& from, const std::string& text, double now);
+    void log(IGame& game, LogLevel lvl, const std::string& s);
+
+    SessionConfig cfg_;
+    std::unique_ptr<NetClient> net_;
+    SessionState state_ = SessionState::Offline;
+    std::string host_;
+    uint16_t port_ = 0;
+    std::string last_error_;
+    std::string server_name_;
+    uint16_t my_id_ = kNoPlayer;
+    int reconnect_attempts_ = 0;
+    double reconnect_at_ms_ = 0;
+
+    std::map<uint16_t, Remote> remotes_;
+    std::map<uint16_t, NetVehicle> vehicles_;
+    struct PendingClaim {
+        EntityRef entity;
+        uint64_t model = 0;
+        double sent_ms = 0;
+    };
+    std::map<uint32_t, PendingClaim> pending_claims_;
+    uint32_t next_claim_key_ = 1;
+
+    double last_send_ms_ = -1e9;
+    double last_world_send_ms_ = -1e9;
+    std::optional<WorldState> pending_world_;
+    bool world_from_server_ = false;
+    std::deque<ChatLine> chat_;
+    std::vector<NameTag> name_tags_;
+    uint64_t chosen_ped_model_ = 0;
+    double now_ms_ = 0;
+};
+
+} // namespace vimp

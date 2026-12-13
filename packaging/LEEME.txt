@@ -1,0 +1,31 @@
+vimp - multijugador no oficial (prueba)
+=======================================
+
+Que necesitas (cada jugador)
+  - Windows 10/11, tu propia copia del juego (build 1.0.2.1) funcionando en VODKA.
+  - VISE 0.5.0 o mas nuevo instalado en la carpeta de VODKA (el que trae VISE Menu).
+  - Esta misma version de vimp.
+
+Instalar
+  1. Copia "plugins\vimp-client.asi" a la carpeta "plugins" de VISE
+     (la que esta al lado de vodka.exe, donde ya esta vise-menu.asi).
+  2. Abri el juego como siempre. Arriba a la izquierda vas a ver "vimp ... F8: jugar online".
+     La primera vez se crea "plugins\vimp.ini" (ahi podes cambiar tu nombre) y
+     "plugins\vimp.log" (el registro que nos sirve si algo falla).
+
+Jugar en LAN (sin abrir puertos)
+  - Si estan en la misma casa/red, o los dos usan Radmin VPN o Hamachi en la misma red:
+    1. Uno aprieta F8 -> "Hostear partida (LAN)". Windows puede preguntar si deja usar la red
+       a vodka.exe: acepta (redes privadas).
+    2. El otro aprieta F8 -> "Buscar partidas en la LAN", elige la partida y Enter.
+    3. Si no aparece, "Unirse por IP" y escribi la IP que el host ve en su menu
+       (con Radmin VPN es la IP 26.x.x.x).
+  - T abre el chat, Enter lo manda, Esc lo cierra.
+
+Probar solo, con un bot
+  1. En el juego: F8 -> "Hostear partida (LAN)".
+  2. Abri "Probar-con-bot.cmd". El bot aparece caminando en circulos cerca tuyo.
+  3. En el chat del juego escribi !ven, !correr o !manejar para cambiar lo que hace.
+
+Si algo no anda
+  Manda plugins\vimp.log y vise.log (al lado de vodka.exe).

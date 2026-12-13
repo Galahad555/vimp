@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -A x64 -DVIMP_BUILD_PLUGIN=ON -DVIMP_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build --config Release --parallel
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --timeout 180
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist/vimp"
+          New-Item -ItemType Directory -Force "$out/plugins" | Out-Null
+          Copy-Item build/client/Release/vimp-client.asi "$out/plugins/"
+          Copy-Item build/Release/vimp-server.exe "$out/"
+          Copy-Item build/Release/vimp-bot.exe "$out/"
+          Copy-Item packaging/LEEME.txt "$out/"
+          Copy-Item LICENSE "$out/LICENSE.txt"
+          Copy-Item packaging/*.cmd "$out/"
+          Compress-Archive -Path "$out/*" -DestinationPath dist/vimp-windows-x64.zip -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vimp-windows-x64
+          path: dist/vimp-windows-x64.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create ${{ github.ref_name }} dist/vimp-windows-x64.zip --title "vimp ${{ github.ref_name }}" --notes "Ver LEEME.txt dentro del zip." --prerelease
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DVIMP_BUILD_PLUGIN=ON -DVIMP_BUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --timeout 180

@@ -1,0 +1,548 @@
+// vimp protocol v1: messages shared by the client plugin, the server and the bot.
+//
+// Wire format: little-endian, one message per ENet packet, first byte = MsgType.
+// Everything here is plain C++20 with no game or network dependency so it can be
+// unit-tested on any platform.
+#pragma once
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <variant>
+#include <vector>
+
+namespace vimp {
+
+inline constexpr uint16_t kProtocolVersion = 1;
+inline constexpr uint16_t kDefaultPort = 7777;
+inline constexpr std::size_t kMaxNameLen = 24;
+inline constexpr std::size_t kMaxChatLen = 160;
+inline constexpr std::size_t kMaxPlayers = 32;
+inline constexpr uint16_t kNoVehicle = 0;
+inline constexpr uint16_t kNoPlayer = 0;
+
+// ENet channels.
+enum Channel : uint8_t {
+    kChannelReliable = 0,   // handshake, join/leave, chat, ownership, spawns
+    kChannelState = 1,      // unreliable sequenced player/vehicle states
+    kChannelCount = 2,
+};
+
+struct Vec3f {
+    float x = 0.f, y = 0.f, z = 0.f;
+    constexpr bool operator==(const Vec3f&) const = default;
+};
+
+inline Vec3f operator+(Vec3f a, Vec3f b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+inline Vec3f operator-(Vec3f a, Vec3f b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+inline Vec3f operator*(Vec3f a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+inline float length(Vec3f a) { return std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z); }
+inline float length2d(Vec3f a) { return std::sqrt(a.x * a.x + a.y * a.y); }
+inline bool finite(Vec3f a) { return std::isfinite(a.x) && std::isfinite(a.y) && std::isfinite(a.z); }
+
+enum class MsgType : uint8_t {
+    Hello = 1,
+    Welcome = 2,
+    Reject = 3,
+    PlayerJoin = 4,
+    PlayerLeave = 5,
+    PlayerState = 6,
+    VehicleClaim = 7,
+    VehicleSpawn = 8,
+    VehicleState = 9,
+    VehicleOwner = 10,
+    VehicleRemove = 11,
+    WorldState = 12,
+    Chat = 13,
+    Ping = 14,
+    Pong = 15,
+    PlayerPing = 16,
+};
+
+// Movement flags carried in PlayerState::flags.
+enum PlayerFlags : uint8_t {
+    kPfRunning = 1 << 0,
+    kPfSprinting = 1 << 1,
+    kPfJumping = 1 << 2,
+    kPfRagdoll = 1 << 3,
+    kPfDucking = 1 << 4,
+    kPfDead = 1 << 5,
+    kPfEnteringVehicle = 1 << 6,
+};
+
+// Client -> server. First message after connecting.
+struct Hello {
+    uint16_t protocol = kProtocolVersion;
+    std::string name;
+    std::string mod_version;
+};
+
+// Server -> client. Accepts the connection.
+struct Welcome {
+    uint16_t your_id = kNoPlayer;
+    uint16_t tick_rate_hz = 20;
+    std::string server_name;
+};
+
+// Server -> client. Refuses the connection; the server disconnects right after.
+struct Reject {
+    std::string reason;
+};
+
+struct PlayerJoin {
+    uint16_t id = kNoPlayer;
+    std::string name;
+};
+
+struct PlayerLeave {
+    uint16_t id = kNoPlayer;
+};
+
+// Both directions. The client leaves id = 0; the server fills in the sender id.
+struct PlayerState {
+    uint16_t id = kNoPlayer;
+    uint32_t time_ms = 0;        // sender clock, used for interpolation
+    Vec3f pos;
+    float heading = 0.f;         // radians, game convention
+    Vec3f vel;
+    uint8_t flags = 0;
+    uint16_t vehicle = kNoVehicle; // network vehicle id the player sits in
+    int8_t seat = -2;              // -1 driver, 0.. passengers, -2 none
+    uint64_t model = 0;            // player's ped model (64-bit key), informational in v1
+    uint8_t health = 100;          // 0..100
+};
+
+// Client -> server. "I am driving this car; make it networked or give it to me".
+// net_id = 0 means a new vehicle from the local world (local_key identifies it in the reply).
+struct VehicleClaim {
+    uint16_t net_id = kNoVehicle;
+    uint32_t local_key = 0;
+    uint64_t model = 0;
+    Vec3f pos;
+    Vec3f rot;                     // radians, rotation order 2 (game default); z = heading
+    uint8_t color_primary = 0;     // reserved for later
+};
+
+// Server -> clients. A networked vehicle exists. Sent to everyone, including the owner;
+// the owner matches local_key to bind it to the car it already has.
+struct VehicleSpawn {
+    uint16_t net_id = kNoVehicle;
+    uint16_t owner = kNoPlayer;
+    uint32_t local_key = 0;
+    uint64_t model = 0;
+    Vec3f pos;
+    Vec3f rot;
+};
+
+// Owner -> server -> others.
+struct VehicleState {
+    uint16_t net_id = kNoVehicle;
+    uint32_t time_ms = 0;
+    Vec3f pos;
+    Vec3f rot;                     // radians, z = heading
+    Vec3f vel;
+    Vec3f ang_vel;                 // rad/s of rot, measured by the owner
+    float steer = 0.f;
+    uint8_t flags = 0;             // bit0 engine on, bit1 lights
+    uint8_t health = 100;
+};
+
+struct VehicleOwner {
+    uint16_t net_id = kNoVehicle;
+    uint16_t owner = kNoPlayer;
+};
+
+struct VehicleRemove {
+    uint16_t net_id = kNoVehicle;
+};
+
+// World authority -> server -> others (and server -> new players).
+struct WorldState {
+    uint8_t hour = 12;
+    uint8_t minute = 0;
+    uint32_t weather_prev = 0;
+    uint32_t weather_next = 0;
+    float weather_blend = 0.f;
+};
+
+struct Chat {
+    uint16_t from = kNoPlayer;     // 0 = server message
+    std::string text;
+};
+
+struct Ping {
+    uint32_t time_ms = 0;
+};
+
+struct Pong {
+    uint32_t time_ms = 0;
+};
+
+struct PlayerPing {
+    uint16_t id = kNoPlayer;
+    uint16_t ping_ms = 0;
+};
+
+using Message = std::variant<Hello, Welcome, Reject, PlayerJoin, PlayerLeave, PlayerState,
+                             VehicleClaim, VehicleSpawn, VehicleState, VehicleOwner, VehicleRemove,
+                             WorldState, Chat, Ping, Pong, PlayerPing>;
+
+// ---------------------------------------------------------------------------
+// Serialization
+
+class Writer {
+public:
+    void u8(uint8_t v) { buf_.push_back(v); }
+    void i8(int8_t v) { u8(static_cast<uint8_t>(v)); }
+    void u16(uint16_t v) { raw(&v, 2); }
+    void u32(uint32_t v) { raw(&v, 4); }
+    void u64(uint64_t v) { raw(&v, 8); }
+    void f32(float v) { raw(&v, 4); }
+    void vec(Vec3f v) { f32(v.x); f32(v.y); f32(v.z); }
+    void str(std::string_view s, std::size_t max_len)
+    {
+        if (s.size() > max_len)
+            s = s.substr(0, max_len);
+        u8(static_cast<uint8_t>(s.size()));
+        raw(s.data(), s.size());
+    }
+    const std::vector<uint8_t>& data() const { return buf_; }
+    std::vector<uint8_t>&& take() { return std::move(buf_); }
+
+private:
+    void raw(const void* p, std::size_t n)
+    {
+        // Little-endian hosts only (x86-64 / ARM64), which is everything we target.
+        const auto* b = static_cast<const uint8_t*>(p);
+        buf_.insert(buf_.end(), b, b + n);
+    }
+    std::vector<uint8_t> buf_;
+};
+
+class Reader {
+public:
+    Reader(const uint8_t* data, std::size_t size) : p_(data), end_(data + size) {}
+    bool ok() const { return ok_; }
+    bool at_end() const { return p_ == end_; }
+    uint8_t u8() { uint8_t v = 0; raw(&v, 1); return v; }
+    int8_t i8() { return static_cast<int8_t>(u8()); }
+    uint16_t u16() { uint16_t v = 0; raw(&v, 2); return v; }
+    uint32_t u32() { uint32_t v = 0; raw(&v, 4); return v; }
+    uint64_t u64() { uint64_t v = 0; raw(&v, 8); return v; }
+    float f32() { float v = 0; raw(&v, 4); return v; }
+    Vec3f vec() { Vec3f v; v.x = f32(); v.y = f32(); v.z = f32(); return v; }
+    std::string str(std::size_t max_len)
+    {
+        const std::size_t n = u8();
+        if (n > max_len || static_cast<std::size_t>(end_ - p_) < n) {
+            ok_ = false;
+            return {};
+        }
+        std::string s(reinterpret_cast<const char*>(p_), n);
+        p_ += n;
+        return s;
+    }
+
+private:
+    void raw(void* out, std::size_t n)
+    {
+        if (!ok_ || static_cast<std::size_t>(end_ - p_) < n) {
+            ok_ = false;
+            std::memset(out, 0, n);
+            return;
+        }
+        std::memcpy(out, p_, n);
+        p_ += n;
+    }
+    const uint8_t* p_;
+    const uint8_t* end_;
+    bool ok_ = true;
+};
+
+namespace detail {
+
+inline void write_body(Writer& w, const Hello& m)
+{
+    w.u16(m.protocol);
+    w.str(m.name, kMaxNameLen);
+    w.str(m.mod_version, 32);
+}
+inline void read_body(Reader& r, Hello& m)
+{
+    m.protocol = r.u16();
+    m.name = r.str(255);
+    m.mod_version = r.str(255);
+}
+inline void write_body(Writer& w, const Welcome& m)
+{
+    w.u16(m.your_id);
+    w.u16(m.tick_rate_hz);
+    w.str(m.server_name, 64);
+}
+inline void read_body(Reader& r, Welcome& m)
+{
+    m.your_id = r.u16();
+    m.tick_rate_hz = r.u16();
+    m.server_name = r.str(255);
+}
+inline void write_body(Writer& w, const Reject& m) { w.str(m.reason, 200); }
+inline void read_body(Reader& r, Reject& m) { m.reason = r.str(255); }
+inline void write_body(Writer& w, const PlayerJoin& m)
+{
+    w.u16(m.id);
+    w.str(m.name, kMaxNameLen);
+}
+inline void read_body(Reader& r, PlayerJoin& m)
+{
+    m.id = r.u16();
+    m.name = r.str(255);
+}
+inline void write_body(Writer& w, const PlayerLeave& m) { w.u16(m.id); }
+inline void read_body(Reader& r, PlayerLeave& m) { m.id = r.u16(); }
+inline void write_body(Writer& w, const PlayerState& m)
+{
+    w.u16(m.id);
+    w.u32(m.time_ms);
+    w.vec(m.pos);
+    w.f32(m.heading);
+    w.vec(m.vel);
+    w.u8(m.flags);
+    w.u16(m.vehicle);
+    w.i8(m.seat);
+    w.u64(m.model);
+    w.u8(m.health);
+}
+inline void read_body(Reader& r, PlayerState& m)
+{
+    m.id = r.u16();
+    m.time_ms = r.u32();
+    m.pos = r.vec();
+    m.heading = r.f32();
+    m.vel = r.vec();
+    m.flags = r.u8();
+    m.vehicle = r.u16();
+    m.seat = r.i8();
+    m.model = r.u64();
+    m.health = r.u8();
+}
+inline void write_body(Writer& w, const VehicleClaim& m)
+{
+    w.u16(m.net_id);
+    w.u32(m.local_key);
+    w.u64(m.model);
+    w.vec(m.pos);
+    w.vec(m.rot);
+    w.u8(m.color_primary);
+}
+inline void read_body(Reader& r, VehicleClaim& m)
+{
+    m.net_id = r.u16();
+    m.local_key = r.u32();
+    m.model = r.u64();
+    m.pos = r.vec();
+    m.rot = r.vec();
+    m.color_primary = r.u8();
+}
+inline void write_body(Writer& w, const VehicleSpawn& m)
+{
+    w.u16(m.net_id);
+    w.u16(m.owner);
+    w.u32(m.local_key);
+    w.u64(m.model);
+    w.vec(m.pos);
+    w.vec(m.rot);
+}
+inline void read_body(Reader& r, VehicleSpawn& m)
+{
+    m.net_id = r.u16();
+    m.owner = r.u16();
+    m.local_key = r.u32();
+    m.model = r.u64();
+    m.pos = r.vec();
+    m.rot = r.vec();
+}
+inline void write_body(Writer& w, const VehicleState& m)
+{
+    w.u16(m.net_id);
+    w.u32(m.time_ms);
+    w.vec(m.pos);
+    w.vec(m.rot);
+    w.vec(m.vel);
+    w.vec(m.ang_vel);
+    w.f32(m.steer);
+    w.u8(m.flags);
+    w.u8(m.health);
+}
+inline void read_body(Reader& r, VehicleState& m)
+{
+    m.net_id = r.u16();
+    m.time_ms = r.u32();
+    m.pos = r.vec();
+    m.rot = r.vec();
+    m.vel = r.vec();
+    m.ang_vel = r.vec();
+    m.steer = r.f32();
+    m.flags = r.u8();
+    m.health = r.u8();
+}
+inline void write_body(Writer& w, const VehicleOwner& m)
+{
+    w.u16(m.net_id);
+    w.u16(m.owner);
+}
+inline void read_body(Reader& r, VehicleOwner& m)
+{
+    m.net_id = r.u16();
+    m.owner = r.u16();
+}
+inline void write_body(Writer& w, const VehicleRemove& m) { w.u16(m.net_id); }
+inline void read_body(Reader& r, VehicleRemove& m) { m.net_id = r.u16(); }
+inline void write_body(Writer& w, const WorldState& m)
+{
+    w.u8(m.hour);
+    w.u8(m.minute);
+    w.u32(m.weather_prev);
+    w.u32(m.weather_next);
+    w.f32(m.weather_blend);
+}
+inline void read_body(Reader& r, WorldState& m)
+{
+    m.hour = r.u8();
+    m.minute = r.u8();
+    m.weather_prev = r.u32();
+    m.weather_next = r.u32();
+    m.weather_blend = r.f32();
+}
+inline void write_body(Writer& w, const Chat& m)
+{
+    w.u16(m.from);
+    w.str(m.text, kMaxChatLen);
+}
+inline void read_body(Reader& r, Chat& m)
+{
+    m.from = r.u16();
+    m.text = r.str(255);
+}
+inline void write_body(Writer& w, const Ping& m) { w.u32(m.time_ms); }
+inline void read_body(Reader& r, Ping& m) { m.time_ms = r.u32(); }
+inline void write_body(Writer& w, const Pong& m) { w.u32(m.time_ms); }
+inline void read_body(Reader& r, Pong& m) { m.time_ms = r.u32(); }
+inline void write_body(Writer& w, const PlayerPing& m)
+{
+    w.u16(m.id);
+    w.u16(m.ping_ms);
+}
+inline void read_body(Reader& r, PlayerPing& m)
+{
+    m.id = r.u16();
+    m.ping_ms = r.u16();
+}
+
+template <class T> struct TypeOf;
+template <> struct TypeOf<Hello> { static constexpr MsgType v = MsgType::Hello; };
+template <> struct TypeOf<Welcome> { static constexpr MsgType v = MsgType::Welcome; };
+template <> struct TypeOf<Reject> { static constexpr MsgType v = MsgType::Reject; };
+template <> struct TypeOf<PlayerJoin> { static constexpr MsgType v = MsgType::PlayerJoin; };
+template <> struct TypeOf<PlayerLeave> { static constexpr MsgType v = MsgType::PlayerLeave; };
+template <> struct TypeOf<PlayerState> { static constexpr MsgType v = MsgType::PlayerState; };
+template <> struct TypeOf<VehicleClaim> { static constexpr MsgType v = MsgType::VehicleClaim; };
+template <> struct TypeOf<VehicleSpawn> { static constexpr MsgType v = MsgType::VehicleSpawn; };
+template <> struct TypeOf<VehicleState> { static constexpr MsgType v = MsgType::VehicleState; };
+template <> struct TypeOf<VehicleOwner> { static constexpr MsgType v = MsgType::VehicleOwner; };
+template <> struct TypeOf<VehicleRemove> { static constexpr MsgType v = MsgType::VehicleRemove; };
+template <> struct TypeOf<WorldState> { static constexpr MsgType v = MsgType::WorldState; };
+template <> struct TypeOf<Chat> { static constexpr MsgType v = MsgType::Chat; };
+template <> struct TypeOf<Ping> { static constexpr MsgType v = MsgType::Ping; };
+template <> struct TypeOf<Pong> { static constexpr MsgType v = MsgType::Pong; };
+template <> struct TypeOf<PlayerPing> { static constexpr MsgType v = MsgType::PlayerPing; };
+
+template <class T>
+std::optional<Message> read_as(Reader& r)
+{
+    T m{};
+    read_body(r, m);
+    if (!r.ok())
+        return std::nullopt;
+    return Message{std::move(m)};
+}
+
+} // namespace detail
+
+template <class T>
+std::vector<uint8_t> encode(const T& msg)
+{
+    Writer w;
+    w.u8(static_cast<uint8_t>(detail::TypeOf<T>::v));
+    detail::write_body(w, msg);
+    return w.take();
+}
+
+inline std::vector<uint8_t> encode(const Message& msg)
+{
+    return std::visit([](const auto& m) { return encode(m); }, msg);
+}
+
+// Returns nullopt for unknown types or truncated packets. Trailing bytes are
+// accepted so that later protocol minor additions stay readable.
+inline std::optional<Message> decode(const uint8_t* data, std::size_t size)
+{
+    if (size < 1)
+        return std::nullopt;
+    Reader r(data + 1, size - 1);
+    switch (static_cast<MsgType>(data[0])) {
+    case MsgType::Hello: return detail::read_as<Hello>(r);
+    case MsgType::Welcome: return detail::read_as<Welcome>(r);
+    case MsgType::Reject: return detail::read_as<Reject>(r);
+    case MsgType::PlayerJoin: return detail::read_as<PlayerJoin>(r);
+    case MsgType::PlayerLeave: return detail::read_as<PlayerLeave>(r);
+    case MsgType::PlayerState: return detail::read_as<PlayerState>(r);
+    case MsgType::VehicleClaim: return detail::read_as<VehicleClaim>(r);
+    case MsgType::VehicleSpawn: return detail::read_as<VehicleSpawn>(r);
+    case MsgType::VehicleState: return detail::read_as<VehicleState>(r);
+    case MsgType::VehicleOwner: return detail::read_as<VehicleOwner>(r);
+    case MsgType::VehicleRemove: return detail::read_as<VehicleRemove>(r);
+    case MsgType::WorldState: return detail::read_as<WorldState>(r);
+    case MsgType::Chat: return detail::read_as<Chat>(r);
+    case MsgType::Ping: return detail::read_as<Ping>(r);
+    case MsgType::Pong: return detail::read_as<Pong>(r);
+    case MsgType::PlayerPing: return detail::read_as<PlayerPing>(r);
+    }
+    return std::nullopt;
+}
+
+inline std::optional<Message> decode(const std::vector<uint8_t>& bytes)
+{
+    return decode(bytes.data(), bytes.size());
+}
+
+// Reliable messages go on channel 0; states on channel 1, unreliable.
+inline bool is_state_message(const Message& m)
+{
+    return std::holds_alternative<PlayerState>(m) || std::holds_alternative<VehicleState>(m);
+}
+
+// Keeps printable ASCII and common UTF-8 bytes, strips control characters.
+inline std::string sanitize_text(std::string_view in, std::size_t max_len)
+{
+    std::string out;
+    out.reserve(in.size());
+    for (unsigned char c : in) {
+        if (c < 0x20 || c == 0x7F)
+            continue;
+        out.push_back(static_cast<char>(c));
+        if (out.size() >= max_len)
+            break;
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    std::size_t start = 0;
+    while (start < out.size() && out[start] == ' ')
+        ++start;
+    return out.substr(start);
+}
+
+} // namespace vimp

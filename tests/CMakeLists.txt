@@ -1,0 +1,7 @@
+add_executable(vimp-tests tests.cpp)
+target_link_libraries(vimp-tests PRIVATE vimp_client_core vimp_server_core)
+target_include_directories(vimp-tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+vimp_warnings(vimp-tests)
+foreach(t proto interp discovery reject session)
+    add_test(NAME vimp.${t} COMMAND vimp-tests ${t})
+endforeach()

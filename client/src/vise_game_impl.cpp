@@ -1,0 +1,447 @@
+#include "vise_game_impl.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
+namespace vimp {
+
+namespace N = vise::natives;
+using vise::NativeHandle;
+
+namespace {
+
+NativeHandle H(EntityRef e) { return {e.lo, e.hi}; }
+EntityRef R(NativeHandle h) { return {h.lo, h.hi}; }
+vise::Vec3 V(Vec3f v) { return {v.x, v.y, v.z}; }
+Vec3f F(vise::Vec3 v) { return {v.x, v.y, v.z}; }
+
+bool contains(const std::vector<EntityRef>& v, EntityRef e) { return std::find(v.begin(), v.end(), e) != v.end(); }
+
+// Reads the script array that PED::GET_PED_NEARBY_PEDS / _VEHICLES write a pointer
+// to (VISE entity-lifecycle notes, in-game verified on 1.0.2.1): u32 count at +0x08,
+// u32 element size 0x10 at +0x10, 16-byte references from +0x28.
+#if defined(_MSC_VER)
+int read_entity_array_seh(const uint8_t* arr, NativeHandle* out, int max_out)
+{
+    __try {
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(arr + 0x08);
+        const uint32_t elem = *reinterpret_cast<const uint32_t*>(arr + 0x10);
+        if (elem != 0x10 || count > 128)
+            return -1;
+        const int n = static_cast<int>(std::min<uint32_t>(count, static_cast<uint32_t>(max_out)));
+        for (int i = 0; i < n; ++i)
+            std::memcpy(&out[i], arr + 0x28 + static_cast<size_t>(i) * 0x10, 16);
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+#endif
+
+int read_entity_array(uint64_t ptr, NativeHandle* out, int max_out)
+{
+#if defined(_MSC_VER)
+    if (ptr < 0x10000)
+        return -1;
+    return read_entity_array_seh(reinterpret_cast<const uint8_t*>(ptr), out, max_out);
+#else
+    (void)ptr;
+    (void)out;
+    (void)max_out;
+    return -1; // only trusted with structured exception handling (MSVC builds)
+#endif
+}
+
+} // namespace
+
+ViseGame::ViseGame(vise::Host host, LogSink sink) : host_(host), inv_(host), sink_(std::move(sink)) {}
+
+void ViseGame::log(LogLevel level, const std::string& text)
+{
+    if (sink_)
+        sink_(level, text);
+}
+
+void ViseGame::warn_once(const std::string& key, const std::string& text)
+{
+    if (warned_[key]++ == 0)
+        log(LogLevel::Warn, text);
+}
+
+void ViseGame::resolve_custom_natives()
+{
+    if (resolved_)
+        return;
+    resolved_ = true;
+    uint64_t h = 0;
+    if (host_.resolve_native_name("VISE::_CREATE_PED", &h) == VISE_OK)
+        create_ped_hash_ = h;
+    h = 0;
+    if (host_.resolve_native_name("VISE::_CREATE_VEHICLE", &h) == VISE_OK)
+        create_vehicle_hash_ = h;
+    log(LogLevel::Info, std::string("VISE::_CREATE_PED ") + (create_ped_hash_ ? "disponible" : "NO disponible") +
+                            ", VISE::_CREATE_VEHICLE " + (create_vehicle_hash_ ? "disponible" : "NO disponible"));
+}
+
+bool ViseGame::ready()
+{
+    if (!inv_.ready())
+        return false;
+    resolve_custom_natives();
+    const auto ped = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    return ped.valid() && inv_.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, ped);
+}
+
+LocalPlayer ViseGame::read_local()
+{
+    LocalPlayer lp;
+    const auto ped = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    if (!ped.valid())
+        return lp;
+    lp.ped = R(ped);
+    lp.pos = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, ped, true));
+    if (!finite(lp.pos))
+        return lp;
+    lp.heading = inv_.call<float>(N::ENTITY::GET_ENTITY_HEADING, ped);
+    if (!std::isfinite(lp.heading))
+        lp.heading = 0.f;
+    lp.vel = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_VELOCITY, ped, int32_t{-1}));
+    if (!finite(lp.vel))
+        lp.vel = {};
+    lp.model = inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, ped);
+    const int32_t hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_HEALTH, ped);
+    const int32_t max_hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_MAX_HEALTH, ped);
+    if (max_hp > 0)
+        lp.health = static_cast<uint8_t>(std::clamp(hp * 100 / max_hp, 0, 100));
+
+    const float speed = length2d(lp.vel);
+    if (speed > 2.6f)
+        lp.flags |= kPfRunning;
+    if (speed > 6.0f)
+        lp.flags |= kPfSprinting;
+    if (inv_.call<bool>(N::PED::IS_PED_JUMPING, ped))
+        lp.flags |= kPfJumping;
+    if (inv_.call<bool>(N::PED::IS_PED_RAGDOLL, ped))
+        lp.flags |= kPfRagdoll;
+    if (inv_.call<bool>(N::ENTITY::IS_ENTITY_DEAD, ped))
+        lp.flags |= kPfDead;
+
+    const auto veh = inv_.call<NativeHandle>(N::PED::GET_VEHICLE_PED_IS_USING, ped, false);
+    if (veh.valid() && inv_.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, veh)) {
+        int32_t max_pass = inv_.call<int32_t>(N::VEHICLE::GET_VEHICLE_MAX_NUMBER_OF_PASSENGERS, veh);
+        max_pass = std::clamp(max_pass, 0, 15);
+        for (int32_t seat = -1; seat < max_pass; ++seat) {
+            const auto who = inv_.call<NativeHandle>(N::VEHICLE::GET_PED_IN_VEHICLE_SEAT, veh, seat);
+            if (who == ped) {
+                lp.vehicle = R(veh);
+                lp.seat = seat;
+                break;
+            }
+        }
+        if (lp.vehicle.valid()) {
+            lp.vehicle_model = inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, veh);
+            const auto vv = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_VELOCITY, veh, int32_t{-1}));
+            if (finite(vv))
+                lp.vel = vv;
+        } else {
+            lp.flags |= kPfEnteringVehicle;
+        }
+    }
+    lp.valid = true;
+    return lp;
+}
+
+bool ViseGame::entity_exists(EntityRef e)
+{
+    return e.valid() && inv_.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, H(e));
+}
+
+Vec3f ViseGame::entity_pos(EntityRef e)
+{
+    if (!e.valid())
+        return {NAN, NAN, NAN};
+    return F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, H(e), true));
+}
+
+void ViseGame::delete_entity(EntityRef& e, bool)
+{
+    if (!e.valid())
+        return;
+    NativeHandle h = H(e);
+    vise::game::Entity::delete_entity_safe(inv_, h, true);
+    e = {};
+}
+
+bool ViseGame::model_valid(uint64_t model)
+{
+    if (model == 0)
+        return false;
+    auto it = model_valid_cache_.find(model);
+    if (it != model_valid_cache_.end())
+        return it->second;
+    const bool ok = inv_.call<bool>(N::STREAMING::IS_MODEL_VALID, model);
+    model_valid_cache_[model] = ok;
+    return ok;
+}
+
+void ViseGame::request_model(uint64_t model) { inv_.call<void>(N::STREAMING::REQUEST_MODEL, model); }
+
+bool ViseGame::model_loaded(uint64_t model) { return inv_.call<bool>(N::STREAMING::HAS_MODEL_LOADED, model); }
+
+void ViseGame::release_model(uint64_t model)
+{
+    inv_.call<void>(N::STREAMING::SET_MODEL_AS_NO_LONGER_NEEDED, model);
+}
+
+int ViseGame::request_ped(uint64_t model, Vec3f pos, float heading)
+{
+    if (!create_ped_hash_) {
+        warn_once("create_ped", "este VISE no ofrece VISE::_CREATE_PED (hace falta VISE 0.5.0+ y el juego 1.0.2.1): "
+                                "no se pueden mostrar otros jugadores");
+        return -1;
+    }
+    const auto r = inv_.try_call<int32_t>(create_ped_hash_, model, V(pos), heading);
+    if (!r) {
+        warn_once("create_ped_call", "VISE::_CREATE_PED fallo al llamarlo");
+        return -1;
+    }
+    return *r == 1 ? 1 : (*r == 0 ? 0 : -1);
+}
+
+EntityRef ViseGame::find_new_ped(uint64_t model, Vec3f pos, float radius, const std::vector<EntityRef>& exclude)
+{
+    alignas(16) NativeHandle out{};
+    const bool found = inv_.call<bool>(N::PED::GET_CLOSEST_PED, V(pos), radius, true, true, &out, false, false,
+                                       false, false);
+    if (found && out.valid() && !contains(exclude, R(out)) &&
+        inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, out) == model)
+        return R(out);
+
+    // The closest ped may be someone else: scan the peds near the player.
+    const auto me = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    alignas(16) uint64_t arr[4] = {};
+    inv_.call<void>(N::PED::GET_PED_NEARBY_PEDS, me, &arr[0], int32_t{-1});
+    NativeHandle list[64];
+    const int n = read_entity_array(arr[0], list, 64);
+    for (int i = 0; i < n; ++i) {
+        const auto& h = list[i];
+        if (!h.valid() || contains(exclude, R(h)))
+            continue;
+        if (inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, h) != model)
+            continue;
+        const Vec3f p = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, true));
+        if (length(p - pos) <= radius)
+            return R(h);
+    }
+    return {};
+}
+
+void ViseGame::setup_remote_ped(EntityRef e)
+{
+    const auto h = H(e);
+    // A ped made by the async create arrives hidden: both calls are needed (VISE notes).
+    inv_.call<void>(N::ENTITY::SET_ENTITY_VISIBLE, h, true);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_ALPHA, h, int32_t{255}, false);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_AS_MISSION_ENTITY, h, true, true);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_INVINCIBLE, h, true);
+    inv_.call<void>(N::PED::SET_BLOCKING_OF_NON_TEMPORARY_EVENTS, h, true);
+    inv_.call<void>(N::PED::SET_PED_KEEP_TASK, h, true);
+    inv_.call<void>(N::PED::SET_PED_CAN_RAGDOLL, h, false);
+}
+
+void ViseGame::ped_go_to(EntityRef e, Vec3f target, float move_blend, float final_heading)
+{
+    // TASK_GO_STRAIGHT_TO_COORD takes the ped and then an 80-byte struct by value in
+    // 10 cells (VISE ped-flags-anims-tasks notes, section 5.3).
+    struct alignas(16) Params {
+        float x, y, z, pad0;
+        float move_blend;
+        int32_t timeout_ms;
+        uint8_t stop_at_end;
+        uint8_t pad1[3];
+        float distance_to_slide;
+        float target_heading;
+        uint8_t look_at_entity[16];
+        uint8_t pad2[12];
+        float look_x, look_y, look_z, pad3;
+    };
+    static_assert(sizeof(Params) == 0x50);
+    Params p{};
+    p.x = target.x;
+    p.y = target.y;
+    p.z = target.z;
+    p.move_blend = std::clamp(move_blend, 1.f, 3.f);
+    p.timeout_ms = 20000;
+    p.stop_at_end = 0;
+    p.distance_to_slide = 0.f;
+    p.target_heading = std::isfinite(final_heading) ? final_heading : 40000.f;
+    uint64_t cells[10];
+    std::memcpy(cells, &p, sizeof(cells));
+    vise::NativeCall nc{};
+    nc.push_handle(H(e));
+    for (uint64_t c : cells)
+        nc.push_u64(c);
+    if (!inv_.call_raw(N::TASK::TASK_GO_STRAIGHT_TO_COORD, nc))
+        warn_once("go_straight", "TASK_GO_STRAIGHT_TO_COORD fallo");
+}
+
+void ViseGame::ped_stand_still(EntityRef e, float heading)
+{
+    inv_.call<void>(N::TASK::TASK_STAND_STILL, H(e), int32_t{-1});
+    if (std::isfinite(heading))
+        inv_.call<void>(N::ENTITY::SET_ENTITY_HEADING, H(e), heading);
+}
+
+void ViseGame::ped_teleport(EntityRef e, Vec3f pos, float heading)
+{
+    vise::game::Entity ent(inv_, H(e));
+    if (!ent.set_coords_and_heading(V(pos), std::isfinite(heading) ? heading : 0.f, false, true, 0.f)) {
+        ent.set_coords(V(pos));
+        ent.set_heading_rad(heading);
+    }
+}
+
+EntityRef ViseGame::ped_vehicle(EntityRef ped)
+{
+    if (!ped.valid())
+        return {};
+    const auto v = inv_.call<NativeHandle>(N::PED::GET_VEHICLE_PED_IS_USING, H(ped), false);
+    return R(v);
+}
+
+void ViseGame::ped_put_in_vehicle(EntityRef ped, EntityRef vehicle, int seat)
+{
+    inv_.call<void>(N::PED::SET_PED_INTO_VEHICLE, H(ped), H(vehicle), static_cast<int32_t>(seat));
+}
+
+void ViseGame::ped_leave_vehicle_now(EntityRef ped)
+{
+    // CLEAR_PED_TASKS_IMMEDIATELY(ped, false, false) takes a ped out of a car (VISE notes).
+    vise::game::Task(inv_).clear_ped_tasks_immediately(H(ped), false, false);
+}
+
+int ViseGame::request_vehicle(uint64_t model, Vec3f pos, float heading)
+{
+    if (!create_vehicle_hash_) {
+        warn_once("create_vehicle", "este VISE no ofrece VISE::_CREATE_VEHICLE: no se pueden mostrar autos de otros");
+        return -1;
+    }
+    const auto r = inv_.try_call<int32_t>(create_vehicle_hash_, model, V(pos), heading);
+    if (!r) {
+        warn_once("create_vehicle_call", "VISE::_CREATE_VEHICLE fallo al llamarlo");
+        return -1;
+    }
+    return *r == 1 ? 1 : (*r == 0 ? 0 : -1);
+}
+
+EntityRef ViseGame::find_new_vehicle(uint64_t model, Vec3f pos, float radius, const std::vector<EntityRef>& exclude)
+{
+    for (int32_t flags : {70, 0, 127}) {
+        const auto h = inv_.call<NativeHandle>(N::VEHICLE::GET_CLOSEST_VEHICLE, V(pos), radius, model, flags);
+        if (h.valid() && !contains(exclude, R(h)) && inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, h) == model)
+            return R(h);
+    }
+    const auto me = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    alignas(16) uint64_t arr[4] = {};
+    inv_.call<void>(N::PED::GET_PED_NEARBY_VEHICLES, me, &arr[0]);
+    NativeHandle list[64];
+    const int n = read_entity_array(arr[0], list, 64);
+    for (int i = 0; i < n; ++i) {
+        const auto& h = list[i];
+        if (!h.valid() || contains(exclude, R(h)))
+            continue;
+        if (inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, h) != model)
+            continue;
+        const Vec3f p = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, true));
+        if (length(p - pos) <= radius)
+            return R(h);
+    }
+    return {};
+}
+
+void ViseGame::setup_remote_vehicle(EntityRef e)
+{
+    const auto h = H(e);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_AS_MISSION_ENTITY, h, true, true);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_VISIBLE, h, true);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_ALPHA, h, int32_t{255}, false);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_INVINCIBLE, h, true);
+}
+
+VehicleRead ViseGame::read_vehicle(EntityRef e)
+{
+    VehicleRead r;
+    if (!e.valid())
+        return r;
+    const auto h = H(e);
+    r.pos = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, true));
+    r.rot = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_ROTATION, h, int32_t{2}));
+    r.vel = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_VELOCITY, h, int32_t{-1}));
+    if (!finite(r.pos) || !finite(r.rot))
+        return r;
+    if (!finite(r.vel))
+        r.vel = {};
+    const int32_t hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_HEALTH, h);
+    const int32_t max_hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_MAX_HEALTH, h);
+    if (max_hp > 0)
+        r.health = static_cast<uint8_t>(std::clamp(hp * 100 / max_hp, 0, 100));
+    r.engine_on = true;
+    r.ok = true;
+    return r;
+}
+
+void ViseGame::drive_vehicle(EntityRef e, Vec3f pos, Vec3f rot, Vec3f vel, bool teleport)
+{
+    vise::game::Entity ent(inv_, H(e));
+    if (teleport)
+        ent.set_coords(V(pos));
+    ent.set_rotation_rad(V(rot), 2, true);
+    ent.set_velocity(V(vel));
+}
+
+std::optional<WorldState> ViseGame::read_world()
+{
+    vise::game::Clock clock(inv_);
+    vise::game::World world(inv_);
+    WorldState w;
+    const auto t = clock.time();
+    if (t.hours < 0 || t.hours > 23 || t.minutes < 0 || t.minutes > 59)
+        return std::nullopt;
+    w.hour = static_cast<uint8_t>(t.hours);
+    w.minute = static_cast<uint8_t>(t.minutes);
+    if (auto ws = world.weather_state()) {
+        w.weather_prev = ws->prev_hash;
+        w.weather_next = ws->next_hash;
+        w.weather_blend = std::isfinite(ws->blend) ? ws->blend : 0.f;
+    }
+    return w;
+}
+
+void ViseGame::apply_world(const WorldState& w, bool set_clock, bool set_weather)
+{
+    if (set_clock)
+        vise::game::Clock(inv_).set_time(w.hour, w.minute, 0, false);
+    if (set_weather && w.weather_next != 0)
+        vise::game::World(inv_).set_curr_weather_state(w.weather_prev ? w.weather_prev : w.weather_next,
+                                                       w.weather_next, w.weather_blend, false);
+}
+
+std::optional<ScreenPoint> ViseGame::world_to_screen(Vec3f pos)
+{
+    const auto sp = vise::game::Hud(inv_).screen_position_from_world(V(pos));
+    if (!sp || !std::isfinite(sp->x) || !std::isfinite(sp->y))
+        return std::nullopt;
+    if (sp->x < 0.f || sp->x > 1.f || sp->y < 0.f || sp->y > 1.f)
+        return std::nullopt;
+    return ScreenPoint{sp->x, sp->y};
+}
+
+} // namespace vimp

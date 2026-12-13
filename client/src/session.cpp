@@ -1,0 +1,812 @@
+#include "vimp/session.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace vimp {
+
+namespace {
+
+constexpr double kSpawnModelTimeoutMs = 8000;
+constexpr double kSpawnFindTimeoutMs = 6000;
+constexpr double kRetaskIntervalMs = 250;
+constexpr double kSeatRetryMs = 1000;
+constexpr double kWorldSendMs = 5000;
+constexpr double kReconnectDelayMs = 3000;
+constexpr int kMaxReconnects = 5;
+constexpr float kPedTeleportDist = 6.f;
+constexpr float kVehTeleportDist = 12.f;
+constexpr float kNameTagRange = 80.f;
+constexpr std::size_t kMaxChatLines = 50;
+
+float dist(Vec3f a, Vec3f b) { return length(a - b); }
+
+int minutes_of(const WorldState& w) { return w.hour * 60 + w.minute; }
+
+int clock_diff_minutes(const WorldState& a, const WorldState& b)
+{
+    int d = std::abs(minutes_of(a) - minutes_of(b));
+    return std::min(d, 24 * 60 - d);
+}
+
+} // namespace
+
+Session::Session(SessionConfig cfg) : cfg_(std::move(cfg)) {}
+
+Session::~Session()
+{
+    if (net_)
+        net_->disconnect();
+}
+
+void Session::log(IGame& game, LogLevel lvl, const std::string& s) { game.log(lvl, s); }
+
+void Session::add_chat(const std::string& from, const std::string& text, double now)
+{
+    chat_.push_back({from, text, now});
+    while (chat_.size() > kMaxChatLines)
+        chat_.pop_front();
+}
+
+void Session::connect(const std::string& host, uint16_t port)
+{
+    host_ = host;
+    port_ = port;
+    last_error_.clear();
+    reconnect_attempts_ = 0;
+    if (!net_)
+        net_ = std::make_unique<NetClient>();
+    net_->connect(host, port, Hello{kProtocolVersion, cfg_.name, cfg_.mod_version});
+    state_ = SessionState::Connecting;
+}
+
+void Session::disconnect(IGame* game, const std::string& why)
+{
+    if (net_)
+        net_->disconnect();
+    if (state_ != SessionState::Offline)
+        add_chat("", "Desconectado: " + why, now_ms_);
+    state_ = SessionState::Offline;
+    clear_world(game);
+    my_id_ = kNoPlayer;
+}
+
+void Session::clear_world(IGame* game)
+{
+    if (game && game->ready()) {
+        for (auto& [id, r] : remotes_)
+            despawn_remote(*game, r);
+        for (auto& [id, v] : vehicles_)
+            despawn_vehicle(*game, v);
+    }
+    remotes_.clear();
+    vehicles_.clear();
+    pending_claims_.clear();
+    name_tags_.clear();
+    world_from_server_ = false;
+    pending_world_.reset();
+}
+
+void Session::send_chat(const std::string& text)
+{
+    const std::string t = sanitize_text(text, kMaxChatLen);
+    if (t.empty() || !net_ || state_ != SessionState::Online)
+        return;
+    net_->send(Chat{kNoPlayer, t});
+}
+
+std::string Session::status_text() const
+{
+    switch (state_) {
+    case SessionState::Offline:
+        return last_error_.empty() ? "Desconectado" : "Desconectado (" + last_error_ + ")";
+    case SessionState::Connecting:
+        return "Conectando a " + server_address() + "...";
+    case SessionState::Online:
+        return "En linea: " + server_name_ + " (" + server_address() + "), ping " + std::to_string(rtt_ms()) + " ms";
+    case SessionState::Reconnecting:
+        return "Reconectando (" + std::to_string(reconnect_attempts_) + "/" + std::to_string(kMaxReconnects) + ")...";
+    }
+    return {};
+}
+
+std::vector<PlayerInfo> Session::players() const
+{
+    std::vector<PlayerInfo> out;
+    if (state_ == SessionState::Online)
+        out.push_back({my_id_, cfg_.name + " (vos)", static_cast<uint16_t>(rtt_ms()), true, 0.f, false});
+    for (const auto& [id, r] : remotes_) {
+        PlayerInfo p;
+        p.id = id;
+        p.name = r.name;
+        p.ping_ms = r.ping_ms;
+        p.spawned = r.spawn == Remote::Spawn::Ready;
+        p.distance = r.distance;
+        const auto* s = r.buf.latest();
+        p.in_vehicle = s && s->vehicle != kNoVehicle;
+        out.push_back(p);
+    }
+    return out;
+}
+
+std::optional<Session::RemoteDebug> Session::remote_debug(uint16_t id) const
+{
+    auto it = remotes_.find(id);
+    if (it == remotes_.end())
+        return std::nullopt;
+    return RemoteDebug{it->second.spawn == Remote::Spawn::Ready, it->second.ped, it->second.last_target};
+}
+
+std::optional<EntityRef> Session::vehicle_entity(uint16_t net_id) const
+{
+    auto it = vehicles_.find(net_id);
+    if (it == vehicles_.end() || !it->second.entity.valid())
+        return std::nullopt;
+    return it->second.entity;
+}
+
+std::optional<uint16_t> Session::vehicle_owner(uint16_t net_id) const
+{
+    auto it = vehicles_.find(net_id);
+    if (it == vehicles_.end())
+        return std::nullopt;
+    return it->second.owner;
+}
+
+Session::NetVehicle* Session::vehicle_by_entity(EntityRef e)
+{
+    if (!e.valid())
+        return nullptr;
+    for (auto& [id, v] : vehicles_)
+        if (v.entity == e)
+            return &v;
+    return nullptr;
+}
+
+std::vector<EntityRef> Session::known_entities(const LocalPlayer& me) const
+{
+    std::vector<EntityRef> out;
+    if (me.ped.valid())
+        out.push_back(me.ped);
+    if (me.vehicle.valid())
+        out.push_back(me.vehicle);
+    for (const auto& [id, r] : remotes_)
+        if (r.ped.valid())
+            out.push_back(r.ped);
+    for (const auto& [id, v] : vehicles_)
+        if (v.entity.valid())
+            out.push_back(v.entity);
+    return out;
+}
+
+uint64_t Session::pick_ped_model(IGame& game)
+{
+    if (chosen_ped_model_ != 0)
+        return chosen_ped_model_;
+    if (game.model_valid(cfg_.remote_ped_model)) {
+        chosen_ped_model_ = cfg_.remote_ped_model;
+    } else {
+        for (uint64_t m : cfg_.fallback_ped_models)
+            if (game.model_valid(m)) {
+                chosen_ped_model_ = m;
+                break;
+            }
+        log(game, LogLevel::Warn, "el modelo de ped configurado no es valido; uso uno de respaldo");
+    }
+    return chosen_ped_model_;
+}
+
+// ---------------------------------------------------------------------------
+
+void Session::tick(IGame& game, double now)
+{
+    now_ms_ = now;
+    if (!net_) {
+        return;
+    }
+
+    if (state_ == SessionState::Reconnecting && now >= reconnect_at_ms_ &&
+        net_->status() != ClientStatus::Connecting && net_->status() != ClientStatus::Handshake) {
+        ++reconnect_attempts_;
+        log(game, LogLevel::Info, "reintentando conexion " + std::to_string(reconnect_attempts_));
+        net_->connect(host_, port_, Hello{kProtocolVersion, cfg_.name, cfg_.mod_version});
+        reconnect_at_ms_ = now + kReconnectDelayMs + 8000; // the connect attempt itself takes up to 8 s
+    }
+
+    handle_events(game, now);
+
+    if (state_ != SessionState::Online || !game.ready())
+        return;
+
+    const LocalPlayer me = game.read_local();
+    if (!me.valid)
+        return;
+
+    manage_local_vehicle(game, me, now);
+    send_local_state(game, me, now);
+    update_vehicles(game, me, now);
+    update_remotes(game, me, now);
+    sync_world(game, now);
+    build_name_tags(game, me);
+}
+
+void Session::handle_events(IGame& game, double now)
+{
+    for (auto& ev : net_->poll()) {
+        switch (ev.kind) {
+        case ClientEvent::Kind::Connected: {
+            const auto& w = std::get<Welcome>(ev.msg);
+            my_id_ = w.your_id;
+            server_name_ = w.server_name;
+            const bool was_reconnect = state_ == SessionState::Reconnecting;
+            state_ = SessionState::Online;
+            reconnect_attempts_ = 0;
+            last_error_.clear();
+            add_chat("", (was_reconnect ? "Reconectado a " : "Conectado a ") + server_name_, now);
+            log(game, LogLevel::Info, "conectado como id " + std::to_string(my_id_) + " a '" + server_name_ + "'");
+            break;
+        }
+        case ClientEvent::Kind::Disconnected: {
+            log(game, LogLevel::Warn, "red: " + ev.reason);
+            const bool rejected = ev.reason.rfind("rechazado", 0) == 0;
+            if ((state_ == SessionState::Online || state_ == SessionState::Reconnecting) && !rejected &&
+                reconnect_attempts_ < kMaxReconnects) {
+                if (state_ == SessionState::Online)
+                    add_chat("", "Se perdio la conexion. Reintentando...", now);
+                clear_world(&game);
+                state_ = SessionState::Reconnecting;
+                reconnect_at_ms_ = now + kReconnectDelayMs;
+            } else {
+                last_error_ = ev.reason;
+                clear_world(&game);
+                if (state_ != SessionState::Offline)
+                    add_chat("", "Desconectado: " + ev.reason, now);
+                state_ = SessionState::Offline;
+                my_id_ = kNoPlayer;
+            }
+            break;
+        }
+        case ClientEvent::Kind::Message:
+            on_message(game, ev.msg, now);
+            break;
+        }
+    }
+}
+
+void Session::on_message(IGame& game, const Message& msg, double now)
+{
+    if (auto* m = std::get_if<PlayerJoin>(&msg)) {
+        Remote& r = remotes_[m->id];
+        r.id = m->id;
+        r.name = m->name;
+        r.buf = InterpBuffer<PlayerState>(InterpConfig{cfg_.interp_delay_ms, 250.0, 32});
+        log(game, LogLevel::Info, "jugador " + m->name + " (id " + std::to_string(m->id) + ")");
+    } else if (auto* m = std::get_if<PlayerLeave>(&msg)) {
+        auto it = remotes_.find(m->id);
+        if (it != remotes_.end()) {
+            if (game.ready())
+                despawn_remote(game, it->second);
+            remotes_.erase(it);
+        }
+    } else if (auto* m = std::get_if<PlayerState>(&msg)) {
+        auto it = remotes_.find(m->id);
+        if (it != remotes_.end())
+            it->second.buf.push(*m, now);
+    } else if (auto* m = std::get_if<PlayerPing>(&msg)) {
+        auto it = remotes_.find(m->id);
+        if (it != remotes_.end())
+            it->second.ping_ms = m->ping_ms;
+    } else if (auto* m = std::get_if<VehicleSpawn>(&msg)) {
+        NetVehicle& v = vehicles_[m->net_id];
+        v.net_id = m->net_id;
+        v.owner = m->owner;
+        v.model = m->model;
+        v.pos = m->pos;
+        v.rot = m->rot;
+        v.buf = InterpBuffer<VehicleState>(InterpConfig{cfg_.interp_delay_ms, 300.0, 32});
+        if (m->owner == my_id_ && m->local_key != 0) {
+            auto pc = pending_claims_.find(m->local_key);
+            if (pc != pending_claims_.end()) {
+                v.entity = pc->second.entity;
+                v.local_origin = true;
+                v.spawn = NetVehicle::Spawn::Ready;
+                pending_claims_.erase(pc);
+                log(game, LogLevel::Info, "mi vehiculo ahora es compartido (id " + std::to_string(v.net_id) + ")");
+            }
+        }
+    } else if (auto* m = std::get_if<VehicleState>(&msg)) {
+        auto it = vehicles_.find(m->net_id);
+        if (it != vehicles_.end() && it->second.owner != my_id_) {
+            it->second.buf.push(*m, now);
+            it->second.pos = m->pos;
+            it->second.rot = m->rot;
+        }
+    } else if (auto* m = std::get_if<VehicleOwner>(&msg)) {
+        auto it = vehicles_.find(m->net_id);
+        if (it != vehicles_.end()) {
+            NetVehicle& v = it->second;
+            if (v.owner != m->owner) {
+                v.owner = m->owner;
+                v.buf.clear();
+                if (m->owner == my_id_)
+                    log(game, LogLevel::Info, "ahora manejo el vehiculo " + std::to_string(v.net_id));
+            }
+        }
+    } else if (auto* m = std::get_if<VehicleRemove>(&msg)) {
+        auto it = vehicles_.find(m->net_id);
+        if (it != vehicles_.end()) {
+            if (game.ready())
+                despawn_vehicle(game, it->second);
+            vehicles_.erase(it);
+        }
+    } else if (auto* m = std::get_if<WorldState>(&msg)) {
+        pending_world_ = *m;
+        world_from_server_ = true;
+    } else if (auto* m = std::get_if<Chat>(&msg)) {
+        std::string from;
+        if (m->from == my_id_)
+            from = cfg_.name;
+        else if (m->from != kNoPlayer) {
+            auto it = remotes_.find(m->from);
+            from = it != remotes_.end() ? it->second.name : "?";
+        }
+        add_chat(from, m->text, now);
+    } else if (auto* m = std::get_if<Reject>(&msg)) {
+        last_error_ = m->reason;
+        add_chat("", "El servidor rechazo la conexion: " + m->reason, now);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local player
+
+void Session::send_local_state(IGame&, const LocalPlayer& me, double now)
+{
+    if (now - last_send_ms_ < cfg_.send_interval_ms)
+        return;
+    last_send_ms_ = now;
+    PlayerState s;
+    s.time_ms = static_cast<uint32_t>(now);
+    s.pos = me.pos;
+    s.heading = me.heading;
+    s.vel = me.vel;
+    s.flags = me.flags;
+    s.model = me.model;
+    s.health = me.health;
+    if (me.vehicle.valid()) {
+        if (const NetVehicle* v = vehicle_by_entity(me.vehicle)) {
+            s.vehicle = v->net_id;
+            s.seat = static_cast<int8_t>(me.seat);
+        }
+    }
+    net_->send(s);
+}
+
+void Session::manage_local_vehicle(IGame& game, const LocalPlayer& me, double now)
+{
+    // Forget claims the server never answered.
+    for (auto it = pending_claims_.begin(); it != pending_claims_.end();) {
+        if (now - it->second.sent_ms > 5000)
+            it = pending_claims_.erase(it);
+        else
+            ++it;
+    }
+    if (!me.vehicle.valid() || me.seat != -1)
+        return;
+    NetVehicle* v = vehicle_by_entity(me.vehicle);
+    if (!v) {
+        const bool pending = std::any_of(pending_claims_.begin(), pending_claims_.end(),
+                                         [&](const auto& kv) { return kv.second.entity == me.vehicle; });
+        if (pending)
+            return;
+        const VehicleRead vr = game.read_vehicle(me.vehicle);
+        if (!vr.ok || me.vehicle_model == 0)
+            return;
+        const uint32_t key = next_claim_key_++;
+        pending_claims_[key] = {me.vehicle, me.vehicle_model, now};
+        net_->send(VehicleClaim{kNoVehicle, key, me.vehicle_model, vr.pos, vr.rot, 0});
+        return;
+    }
+    if (v->owner != my_id_ && now - v->last_claim_ms > 1000) {
+        v->last_claim_ms = now;
+        const VehicleRead vr = game.read_vehicle(me.vehicle);
+        net_->send(VehicleClaim{v->net_id, 0, v->model, vr.ok ? vr.pos : v->pos, vr.ok ? vr.rot : v->rot, 0});
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Vehicles
+
+void Session::update_vehicles(IGame& game, const LocalPlayer& me, double now)
+{
+    std::vector<uint16_t> removed;
+    for (auto& [id, v] : vehicles_) {
+        if (v.owner == my_id_) {
+            if (!v.entity.valid() || !game.entity_exists(v.entity)) {
+                // Our car is gone from our world (destroyed, cleaned up): drop it for everyone.
+                net_->send(VehicleRemove{v.net_id});
+                v.entity = {};
+                removed.push_back(id);
+                continue;
+            }
+            const bool driving = me.vehicle == v.entity && me.seat == -1;
+            const double interval = driving ? cfg_.send_interval_ms : 250.0;
+            if (now - v.last_state_sent_ms < interval)
+                continue;
+            const VehicleRead vr = game.read_vehicle(v.entity);
+            if (!vr.ok)
+                continue;
+            VehicleState s;
+            s.net_id = v.net_id;
+            s.time_ms = static_cast<uint32_t>(now);
+            s.pos = vr.pos;
+            s.rot = vr.rot;
+            s.vel = vr.vel;
+            const double dt = (now - v.prev_rot_ms) / 1000.0;
+            if (v.prev_rot_ms > 0 && dt > 0.001 && dt < 1.0) {
+                s.ang_vel = {wrap_angle_rad(vr.rot.x - v.prev_rot.x) / static_cast<float>(dt),
+                             wrap_angle_rad(vr.rot.y - v.prev_rot.y) / static_cast<float>(dt),
+                             wrap_angle_rad(vr.rot.z - v.prev_rot.z) / static_cast<float>(dt)};
+            }
+            v.prev_rot = vr.rot;
+            v.prev_rot_ms = now;
+            s.flags = vr.engine_on ? 1 : 0;
+            s.health = vr.health;
+            v.pos = vr.pos;
+            v.rot = vr.rot;
+            v.last_state_sent_ms = now;
+            net_->send(s);
+            continue;
+        }
+
+        // Someone else's car.
+        const auto* latest = v.buf.latest();
+        const Vec3f where = latest ? latest->pos : v.pos;
+        const float d = dist(where, me.pos);
+        if (v.spawn == NetVehicle::Spawn::Ready && v.entity.valid() && !game.entity_exists(v.entity)) {
+            v.entity = {};
+            v.spawn = NetVehicle::Spawn::None;
+        }
+        if (d > cfg_.stream_out_m && v.entity.valid() && me.vehicle != v.entity) {
+            despawn_vehicle(game, v);
+            continue;
+        }
+        if (d < cfg_.stream_in_m && v.spawn != NetVehicle::Spawn::Ready) {
+            update_vehicle_spawn(game, v, now);
+            continue;
+        }
+        if (v.spawn != NetVehicle::Spawn::Ready || !v.entity.valid())
+            continue;
+        // We just took the wheel and wait for the server to confirm: leave the car alone.
+        if (me.vehicle == v.entity && me.seat == -1)
+            continue;
+
+        const VehicleRead cur = game.read_vehicle(v.entity);
+        if (!cur.ok)
+            continue;
+        auto sample = v.buf.sample(now);
+        if (!sample) {
+            // Parked car with no updates yet: keep it where the server says.
+            if (dist(cur.pos, v.pos) > 1.5f)
+                game.drive_vehicle(v.entity, v.pos, v.rot, {}, true);
+            continue;
+        }
+        const Vec3f err = sample->pos - cur.pos;
+        const float e = length(err);
+        if (e > kVehTeleportDist) {
+            game.drive_vehicle(v.entity, sample->pos, sample->rot, sample->vel, true);
+        } else {
+            Vec3f corr = err * 2.5f;
+            const float c = length(corr);
+            if (c > 10.f)
+                corr = corr * (10.f / c);
+            game.drive_vehicle(v.entity, sample->pos, sample->rot, sample->vel + corr, false);
+        }
+    }
+    for (uint16_t id : removed)
+        vehicles_.erase(id);
+}
+
+void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
+{
+    if (now < v.retry_after_ms)
+        return;
+    const auto* latest = v.buf.latest();
+    const Vec3f pos = latest ? latest->pos : v.pos;
+    const Vec3f rot = latest ? latest->rot : v.rot;
+    auto fail = [&](const std::string& why) {
+        ++v.spawn_failures;
+        v.spawn = NetVehicle::Spawn::None;
+        v.retry_after_ms = now + 3000.0 * std::min(v.spawn_failures, 5);
+        game.release_model(v.model);
+        log(game, LogLevel::Warn, "no se pudo crear el vehiculo " + std::to_string(v.net_id) + ": " + why);
+    };
+    switch (v.spawn) {
+    case NetVehicle::Spawn::None:
+        if (!game.model_valid(v.model)) {
+            v.retry_after_ms = now + 60000;
+            log(game, LogLevel::Warn, "modelo de vehiculo desconocido en este juego");
+            return;
+        }
+        game.request_model(v.model);
+        v.spawn = NetVehicle::Spawn::WaitModel;
+        v.spawn_started_ms = now;
+        break;
+    case NetVehicle::Spawn::WaitModel: {
+        if (now - v.spawn_started_ms > kSpawnModelTimeoutMs)
+            return fail("el modelo no cargo");
+        if (!game.model_loaded(v.model))
+            return;
+        const Vec3f at = pos + Vec3f{0.f, 0.f, 0.5f};
+        const int rc = game.request_vehicle(v.model, at, rot.z);
+        if (rc == 0)
+            return;
+        if (rc < 0)
+            return fail("el juego rechazo el pedido");
+        v.spawn = NetVehicle::Spawn::Requested;
+        v.spawn_requested_ms = now;
+        break;
+    }
+    case NetVehicle::Spawn::Requested: {
+        if (now - v.spawn_requested_ms > kSpawnFindTimeoutMs)
+            return fail("no aparecio");
+        std::vector<EntityRef> exclude;
+        for (const auto& [id, o] : vehicles_)
+            if (o.entity.valid())
+                exclude.push_back(o.entity);
+        const EntityRef e = game.find_new_vehicle(v.model, pos, 8.f, exclude);
+        if (!e.valid())
+            return;
+        v.entity = e;
+        v.spawn = NetVehicle::Spawn::Ready;
+        v.spawn_failures = 0;
+        game.setup_remote_vehicle(e);
+        game.release_model(v.model);
+        game.drive_vehicle(e, pos, rot, latest ? latest->vel : Vec3f{}, true);
+        log(game, LogLevel::Info, "vehiculo " + std::to_string(v.net_id) + " creado");
+        break;
+    }
+    case NetVehicle::Spawn::Ready:
+        break;
+    }
+}
+
+void Session::despawn_vehicle(IGame& game, NetVehicle& v)
+{
+    if (v.entity.valid() && !v.local_origin && game.entity_exists(v.entity)) {
+        const LocalPlayer me = game.read_local();
+        if (me.vehicle == v.entity) {
+            // We sit in it: keep the car, just stop syncing it.
+        } else {
+            for (auto& [id, r] : remotes_)
+                if (r.ped.valid() && game.ped_vehicle(r.ped) == v.entity)
+                    game.ped_leave_vehicle_now(r.ped);
+            game.delete_entity(v.entity, true);
+        }
+    }
+    v.entity = {};
+    v.spawn = NetVehicle::Spawn::None;
+}
+
+// ---------------------------------------------------------------------------
+// Remote players
+
+void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
+{
+    for (auto& [id, r] : remotes_) {
+        auto sample = r.buf.sample(now);
+        if (!sample) {
+            r.distance = -1.f;
+            continue;
+        }
+        r.distance = dist(sample->pos, me.pos);
+        if (r.spawn == Remote::Spawn::Ready && (!r.ped.valid() || !game.entity_exists(r.ped))) {
+            log(game, LogLevel::Warn, "el ped de " + r.name + " desaparecio; lo vuelvo a crear");
+            r.ped = {};
+            r.spawn = Remote::Spawn::None;
+        }
+        if (r.distance > cfg_.stream_out_m) {
+            if (r.ped.valid())
+                despawn_remote(game, r);
+            continue;
+        }
+        if (r.spawn != Remote::Spawn::Ready) {
+            if (r.distance < cfg_.stream_in_m)
+                update_remote_spawn(game, r, *sample, now);
+            continue;
+        }
+        update_remote_motion(game, r, *sample, now);
+    }
+}
+
+void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, double now)
+{
+    if (now < r.retry_after_ms)
+        return;
+    auto fail = [&](const std::string& why) {
+        ++r.spawn_failures;
+        r.spawn = Remote::Spawn::None;
+        r.retry_after_ms = now + 3000.0 * std::min(r.spawn_failures, 5);
+        if (r.model)
+            game.release_model(r.model);
+        if (r.spawn_failures >= 3 && r.model == chosen_ped_model_) {
+            // Try another placeholder next time.
+            auto& fb = cfg_.fallback_ped_models;
+            auto it = std::find(fb.begin(), fb.end(), chosen_ped_model_);
+            const std::size_t idx = it == fb.end() ? 0 : static_cast<std::size_t>(it - fb.begin()) + 1;
+            if (idx < fb.size())
+                chosen_ped_model_ = fb[idx];
+        }
+        log(game, LogLevel::Warn, "no se pudo crear el ped de " + r.name + ": " + why);
+    };
+    switch (r.spawn) {
+    case Remote::Spawn::None:
+        r.model = pick_ped_model(game);
+        if (r.model == 0) {
+            r.retry_after_ms = now + 30000;
+            return;
+        }
+        game.request_model(r.model);
+        r.spawn = Remote::Spawn::WaitModel;
+        r.spawn_started_ms = now;
+        break;
+    case Remote::Spawn::WaitModel: {
+        if (now - r.spawn_started_ms > kSpawnModelTimeoutMs)
+            return fail("el modelo no cargo");
+        if (!game.model_loaded(r.model))
+            return;
+        const int rc = game.request_ped(r.model, s.pos, s.heading);
+        if (rc == 0)
+            return;
+        if (rc < 0)
+            return fail("el juego rechazo el pedido");
+        r.spawn = Remote::Spawn::Requested;
+        r.spawn_requested_ms = now;
+        r.spawn_pos = s.pos;
+        break;
+    }
+    case Remote::Spawn::Requested: {
+        if (now - r.spawn_requested_ms > kSpawnFindTimeoutMs)
+            return fail("no aparecio");
+        const LocalPlayer me = game.read_local();
+        const EntityRef ped = game.find_new_ped(r.model, r.spawn_pos, 4.f, known_entities(me));
+        if (!ped.valid())
+            return;
+        r.ped = ped;
+        r.spawn = Remote::Spawn::Ready;
+        r.spawn_failures = 0;
+        r.standing = false;
+        r.last_task_ms = -1e9;
+        r.last_blend = -1.f;
+        game.setup_remote_ped(ped);
+        game.release_model(r.model);
+        game.ped_teleport(ped, s.pos, s.heading);
+        log(game, LogLevel::Info, "ped de " + r.name + " creado");
+        break;
+    }
+    case Remote::Spawn::Ready:
+        break;
+    }
+}
+
+void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s, double now)
+{
+    // In a vehicle: seat the ped in our copy of that vehicle.
+    if (s.vehicle != kNoVehicle) {
+        auto vit = vehicles_.find(s.vehicle);
+        if (vit != vehicles_.end() && vit->second.entity.valid() &&
+            vit->second.spawn == NetVehicle::Spawn::Ready) {
+            if (game.ped_vehicle(r.ped) != vit->second.entity && now - r.last_seat_try_ms > kSeatRetryMs) {
+                r.last_seat_try_ms = now;
+                game.ped_put_in_vehicle(r.ped, vit->second.entity, s.seat);
+            }
+            r.standing = false;
+            r.last_target = s.pos;
+            return;
+        }
+        // The car is not here yet: keep the ped close to where the player is.
+    }
+    if (game.ped_vehicle(r.ped).valid()) {
+        game.ped_leave_vehicle_now(r.ped);
+        game.ped_teleport(r.ped, s.pos, s.heading);
+        r.standing = false;
+        r.last_task_ms = -1e9;
+        return;
+    }
+
+    const Vec3f cur = game.entity_pos(r.ped);
+    const float err = length(s.pos - cur);
+    if (!finite(cur) || err > kPedTeleportDist || (s.flags & kPfRagdoll)) {
+        game.ped_teleport(r.ped, s.pos, s.heading);
+        r.standing = false;
+        r.last_task_ms = -1e9;
+        r.last_target = s.pos;
+        return;
+    }
+
+    const float speed = length2d(s.vel);
+    if (speed > 0.3f) {
+        float blend = 1.f;
+        if ((s.flags & kPfSprinting) || speed > 6.0f)
+            blend = 3.f;
+        else if ((s.flags & kPfRunning) || speed > 2.6f)
+            blend = 2.f;
+        // Aim a bit ahead so the ped does not stop between updates.
+        const Vec3f target = s.pos + s.vel * 0.6f;
+        const bool retarget = dist(target, r.last_target) > 0.75f || blend != r.last_blend;
+        if (r.standing || (retarget && now - r.last_task_ms >= kRetaskIntervalMs)) {
+            game.ped_go_to(r.ped, target, blend, s.heading);
+            r.last_task_ms = now;
+            r.last_target = target;
+            r.last_blend = blend;
+            r.standing = false;
+        }
+    } else if (err > 0.6f) {
+        if (r.standing || dist(s.pos, r.last_target) > 0.3f || now - r.last_task_ms > 1000) {
+            game.ped_go_to(r.ped, s.pos, 1.f, s.heading);
+            r.last_task_ms = now;
+            r.last_target = s.pos;
+            r.last_blend = 1.f;
+            r.standing = false;
+        }
+    } else if (!r.standing) {
+        game.ped_stand_still(r.ped, s.heading);
+        r.standing = true;
+        r.last_target = s.pos;
+    }
+}
+
+void Session::despawn_remote(IGame& game, Remote& r)
+{
+    if (r.ped.valid() && game.entity_exists(r.ped)) {
+        if (game.ped_vehicle(r.ped).valid())
+            game.ped_leave_vehicle_now(r.ped);
+        game.delete_entity(r.ped, false);
+    }
+    r.ped = {};
+    r.spawn = Remote::Spawn::None;
+}
+
+// ---------------------------------------------------------------------------
+// World, name tags
+
+void Session::sync_world(IGame& game, double now)
+{
+    if (!cfg_.sync_world)
+        return;
+    if (pending_world_) {
+        const WorldState target = *pending_world_;
+        pending_world_.reset();
+        if (auto cur = game.read_world()) {
+            const bool clock = clock_diff_minutes(*cur, target) > 2;
+            const bool weather = cur->weather_next != target.weather_next && target.weather_next != 0;
+            if (clock || weather)
+                game.apply_world(target, clock, weather);
+        } else {
+            game.apply_world(target, true, target.weather_next != 0);
+        }
+    }
+    // Everyone reports; the server only keeps the world authority's (the first player, usually the host).
+    if (now - last_world_send_ms_ >= kWorldSendMs) {
+        last_world_send_ms_ = now;
+        if (auto w = game.read_world())
+            net_->send(*w);
+    }
+}
+
+void Session::build_name_tags(IGame& game, const LocalPlayer& me)
+{
+    name_tags_.clear();
+    for (const auto& [id, r] : remotes_) {
+        if (r.spawn != Remote::Spawn::Ready || !r.ped.valid())
+            continue;
+        const Vec3f p = game.entity_pos(r.ped);
+        const float d = dist(p, me.pos);
+        if (!finite(p) || d > kNameTagRange)
+            continue;
+        if (auto sp = game.world_to_screen(p + Vec3f{0.f, 0.f, 1.1f}))
+            name_tags_.push_back({*sp, r.name, d});
+    }
+}
+
+} // namespace vimp

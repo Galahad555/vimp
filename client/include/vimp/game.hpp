@@ -1,0 +1,107 @@
+// What the multiplayer session needs from the game. The real implementation calls
+// VISE natives (vise_game_impl.cpp); tests use a fake world (tests/fake_game.hpp).
+//
+// Every method is called from the game's script thread (the VISE tick), never
+// from the network thread.
+#pragma once
+
+#include "vimp/proto.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace vimp {
+
+// A game entity reference (16 bytes in GTA VI; all zero = none).
+struct EntityRef {
+    uint64_t lo = 0;
+    uint64_t hi = 0;
+    bool valid() const { return lo != 0 || hi != 0; }
+    bool operator==(const EntityRef&) const = default;
+};
+
+struct LocalPlayer {
+    bool valid = false;
+    EntityRef ped;
+    Vec3f pos;
+    float heading = 0.f;          // radians
+    Vec3f vel;
+    uint8_t flags = 0;            // PlayerFlags
+    uint64_t model = 0;
+    uint8_t health = 100;
+
+    EntityRef vehicle;            // invalid when on foot
+    int seat = -2;                // -1 driver, 0.. passenger, -2 none
+    uint64_t vehicle_model = 0;
+};
+
+struct VehicleRead {
+    bool ok = false;
+    Vec3f pos;
+    Vec3f rot;                    // radians
+    Vec3f vel;
+    uint8_t health = 100;
+    bool engine_on = false;
+};
+
+struct ScreenPoint {
+    float x = 0.f;                // 0..1 of the screen width
+    float y = 0.f;                // 0..1 of the screen height
+};
+
+enum class LogLevel { Debug, Info, Warn, Error };
+
+class IGame {
+public:
+    virtual ~IGame() = default;
+
+    // False while loading screens, menus without a player, etc.
+    virtual bool ready() = 0;
+    virtual LocalPlayer read_local() = 0;
+
+    virtual bool entity_exists(EntityRef e) = 0;
+    virtual Vec3f entity_pos(EntityRef e) = 0;
+    // Claims the entity for our script and deletes it; e is cleared.
+    virtual void delete_entity(EntityRef& e, bool is_vehicle) = 0;
+
+    // Models (64-bit keys).
+    virtual bool model_valid(uint64_t model) = 0;
+    virtual void request_model(uint64_t model) = 0;
+    virtual bool model_loaded(uint64_t model) = 0;
+    virtual void release_model(uint64_t model) = 0;
+
+    // Peds. request_ped: 1 accepted, 0 busy (retry next tick), -1 refused / unsupported.
+    // The ped appears some ticks later; find_new_ped finds it near pos.
+    virtual int request_ped(uint64_t model, Vec3f pos, float heading) = 0;
+    virtual EntityRef find_new_ped(uint64_t model, Vec3f pos, float radius,
+                                   const std::vector<EntityRef>& exclude) = 0;
+    // Visible, kept by our script, invincible, ignores the world (no fleeing / fighting).
+    virtual void setup_remote_ped(EntityRef ped) = 0;
+    // Walk (blend 1), run (2) or sprint (3) straight to target.
+    virtual void ped_go_to(EntityRef ped, Vec3f target, float move_blend, float final_heading) = 0;
+    virtual void ped_stand_still(EntityRef ped, float heading) = 0;
+    virtual void ped_teleport(EntityRef ped, Vec3f pos, float heading) = 0;
+    virtual EntityRef ped_vehicle(EntityRef ped) = 0;
+    virtual void ped_put_in_vehicle(EntityRef ped, EntityRef vehicle, int seat) = 0;
+    virtual void ped_leave_vehicle_now(EntityRef ped) = 0;
+
+    // Vehicles. Same request / find scheme as peds.
+    virtual int request_vehicle(uint64_t model, Vec3f pos, float heading) = 0;
+    virtual EntityRef find_new_vehicle(uint64_t model, Vec3f pos, float radius,
+                                       const std::vector<EntityRef>& exclude) = 0;
+    virtual void setup_remote_vehicle(EntityRef vehicle) = 0;
+    virtual VehicleRead read_vehicle(EntityRef vehicle) = 0;
+    // Moves a vehicle we do not own: velocity every frame, position only when teleport.
+    virtual void drive_vehicle(EntityRef vehicle, Vec3f pos, Vec3f rot, Vec3f vel, bool teleport) = 0;
+
+    // World.
+    virtual std::optional<WorldState> read_world() = 0;
+    virtual void apply_world(const WorldState& w, bool set_clock, bool set_weather) = 0;
+    virtual std::optional<ScreenPoint> world_to_screen(Vec3f pos) = 0;
+
+    virtual void log(LogLevel level, const std::string& text) = 0;
+};
+
+} // namespace vimp

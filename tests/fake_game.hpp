@@ -1,0 +1,298 @@
+// A tiny simulated world implementing IGame, for tests. Peds walk toward their
+// task target, vehicles integrate their velocity, created entities appear a few
+// ticks after being requested (like the real async create).
+#pragma once
+
+#include "vimp/game.hpp"
+
+#include <cmath>
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace vimp::test {
+
+class FakeGame : public IGame {
+public:
+    struct Ent {
+        bool vehicle = false;
+        uint64_t model = 0;
+        Vec3f pos;
+        Vec3f rot;
+        float heading = 0.f;
+        Vec3f vel;
+        // ped task
+        bool has_target = false;
+        Vec3f target;
+        float blend = 0.f;
+        uint64_t in_vehicle = 0;
+        int seat = -2;
+        bool remote_setup = false;
+        bool scripted = false;
+    };
+
+    std::string tag;
+    bool verbose = false;
+    std::map<uint64_t, Ent> ents;
+    uint64_t next_id = 100;
+    uint64_t player_id = 0;
+    std::vector<std::pair<int, std::pair<uint64_t, Ent>>> pending; // ticks left, (id, ent)
+    WorldState world{12, 0, 0x1111, 0x1111, 0.f};
+    int deletes = 0;
+    std::vector<std::string> logs;
+
+    explicit FakeGame(std::string t, Vec3f start) : tag(std::move(t))
+    {
+        Ent me;
+        me.model = 0x1234;
+        me.pos = start;
+        player_id = add(me);
+    }
+
+    uint64_t add(const Ent& e)
+    {
+        const uint64_t id = next_id++;
+        ents[id] = e;
+        return id;
+    }
+    static EntityRef ref(uint64_t id) { return {id, 0xABCD}; }
+    static uint64_t id_of(EntityRef e) { return e.lo; }
+    Ent* get(EntityRef e)
+    {
+        auto it = ents.find(id_of(e));
+        return it == ents.end() ? nullptr : &it->second;
+    }
+    Ent& me() { return ents[player_id]; }
+
+    // Advances the simulation.
+    void step(float dt)
+    {
+        for (auto it = pending.begin(); it != pending.end();) {
+            if (--it->first <= 0) {
+                ents[it->second.first] = it->second.second;
+                it = pending.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        for (auto& [id, e] : ents) {
+            if (e.vehicle) {
+                e.pos = e.pos + e.vel * dt;
+                continue;
+            }
+            if (e.in_vehicle) {
+                auto v = ents.find(e.in_vehicle);
+                if (v != ents.end())
+                    e.pos = v->second.pos;
+                continue;
+            }
+            if (id == player_id)
+                continue; // the test drives the local player directly
+            if (e.has_target) {
+                const Vec3f d = e.target - e.pos;
+                const float len = length(d);
+                const float sp = e.blend >= 3.f ? 7.f : e.blend >= 2.f ? 5.f : 1.4f;
+                if (len < 0.05f) {
+                    e.vel = {};
+                } else {
+                    const float step_len = std::min(len, sp * dt);
+                    e.vel = d * (sp / len);
+                    e.pos = e.pos + d * (step_len / len);
+                }
+            } else {
+                e.vel = {};
+            }
+        }
+    }
+
+    // IGame
+    bool ready() override { return true; }
+    LocalPlayer read_local() override
+    {
+        LocalPlayer lp;
+        Ent& e = me();
+        lp.valid = true;
+        lp.ped = ref(player_id);
+        lp.pos = e.pos;
+        lp.heading = e.heading;
+        lp.vel = e.vel;
+        lp.model = e.model;
+        if (e.in_vehicle && ents.count(e.in_vehicle)) {
+            lp.vehicle = ref(e.in_vehicle);
+            lp.seat = e.seat;
+            lp.vehicle_model = ents[e.in_vehicle].model;
+            lp.vel = ents[e.in_vehicle].vel;
+        }
+        return lp;
+    }
+    bool entity_exists(EntityRef e) override { return get(e) != nullptr; }
+    Vec3f entity_pos(EntityRef e) override
+    {
+        auto* p = get(e);
+        return p ? p->pos : Vec3f{NAN, NAN, NAN};
+    }
+    void delete_entity(EntityRef& e, bool) override
+    {
+        ents.erase(id_of(e));
+        e = {};
+        ++deletes;
+    }
+    bool model_valid(uint64_t m) override { return m != 0; }
+    void request_model(uint64_t) override {}
+    bool model_loaded(uint64_t) override { return true; }
+    void release_model(uint64_t) override {}
+    int request_ped(uint64_t model, Vec3f pos, float heading) override
+    {
+        Ent e;
+        e.model = model;
+        e.pos = pos;
+        e.heading = heading;
+        pending.push_back({3, {next_id++, e}});
+        return 1;
+    }
+    EntityRef find_new(bool vehicle, uint64_t model, Vec3f pos, float radius, const std::vector<EntityRef>& exclude)
+    {
+        for (auto& [id, e] : ents) {
+            if (e.vehicle != vehicle || e.model != model || length(e.pos - pos) > radius)
+                continue;
+            bool excluded = false;
+            for (auto& x : exclude)
+                if (id_of(x) == id)
+                    excluded = true;
+            if (!excluded)
+                return ref(id);
+        }
+        return {};
+    }
+    EntityRef find_new_ped(uint64_t model, Vec3f pos, float radius, const std::vector<EntityRef>& exclude) override
+    {
+        return find_new(false, model, pos, radius, exclude);
+    }
+    void setup_remote_ped(EntityRef ped) override
+    {
+        if (auto* e = get(ped))
+            e->remote_setup = true;
+    }
+    void ped_go_to(EntityRef ped, Vec3f target, float blend, float) override
+    {
+        if (auto* e = get(ped)) {
+            e->has_target = true;
+            e->target = target;
+            e->blend = blend;
+        }
+    }
+    void ped_stand_still(EntityRef ped, float heading) override
+    {
+        if (auto* e = get(ped)) {
+            e->has_target = false;
+            e->heading = heading;
+        }
+    }
+    void ped_teleport(EntityRef ped, Vec3f pos, float heading) override
+    {
+        if (auto* e = get(ped)) {
+            e->pos = pos;
+            e->heading = heading;
+            e->has_target = false;
+        }
+    }
+    EntityRef ped_vehicle(EntityRef ped) override
+    {
+        auto* e = get(ped);
+        return e && e->in_vehicle && ents.count(e->in_vehicle) ? ref(e->in_vehicle) : EntityRef{};
+    }
+    void ped_put_in_vehicle(EntityRef ped, EntityRef veh, int seat) override
+    {
+        if (auto* e = get(ped)) {
+            e->in_vehicle = id_of(veh);
+            e->seat = seat;
+        }
+    }
+    void ped_leave_vehicle_now(EntityRef ped) override
+    {
+        if (auto* e = get(ped)) {
+            e->in_vehicle = 0;
+            e->seat = -2;
+        }
+    }
+    int request_vehicle(uint64_t model, Vec3f pos, float heading) override
+    {
+        Ent e;
+        e.vehicle = true;
+        e.model = model;
+        e.pos = pos;
+        e.rot = {0, 0, heading};
+        pending.push_back({2, {next_id++, e}});
+        return 1;
+    }
+    EntityRef find_new_vehicle(uint64_t model, Vec3f pos, float radius, const std::vector<EntityRef>& exclude) override
+    {
+        return find_new(true, model, pos, radius, exclude);
+    }
+    void setup_remote_vehicle(EntityRef v) override
+    {
+        if (auto* e = get(v))
+            e->remote_setup = true;
+    }
+    VehicleRead read_vehicle(EntityRef v) override
+    {
+        VehicleRead r;
+        if (auto* e = get(v)) {
+            r.ok = true;
+            r.pos = e->pos;
+            r.rot = e->rot;
+            r.vel = e->vel;
+            r.engine_on = true;
+        }
+        return r;
+    }
+    void drive_vehicle(EntityRef v, Vec3f pos, Vec3f rot, Vec3f vel, bool teleport) override
+    {
+        if (auto* e = get(v)) {
+            if (teleport)
+                e->pos = pos;
+            e->rot = rot;
+            e->vel = vel;
+        }
+    }
+    std::optional<WorldState> read_world() override { return world; }
+    void apply_world(const WorldState& w, bool clock, bool weather) override
+    {
+        if (clock) {
+            world.hour = w.hour;
+            world.minute = w.minute;
+        }
+        if (weather) {
+            world.weather_prev = w.weather_prev;
+            world.weather_next = w.weather_next;
+        }
+    }
+    std::optional<ScreenPoint> world_to_screen(Vec3f) override { return ScreenPoint{0.5f, 0.5f}; }
+    void log(LogLevel, const std::string& text) override
+    {
+        logs.push_back(text);
+        if (verbose)
+            std::printf("  [%s] %s\n", tag.c_str(), text.c_str());
+    }
+
+    // Helpers for tests
+    std::vector<uint64_t> peds_with_model(uint64_t model)
+    {
+        std::vector<uint64_t> out;
+        for (auto& [id, e] : ents)
+            if (!e.vehicle && e.model == model && id != player_id)
+                out.push_back(id);
+        return out;
+    }
+    std::vector<uint64_t> vehicles_with_model(uint64_t model)
+    {
+        std::vector<uint64_t> out;
+        for (auto& [id, e] : ents)
+            if (e.vehicle && e.model == model)
+                out.push_back(id);
+        return out;
+    }
+};
+
+} // namespace vimp::test
