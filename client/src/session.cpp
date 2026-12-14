@@ -1,4 +1,5 @@
 #include "vimp/session.hpp"
+#include "vimp/i18n.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -67,7 +68,7 @@ void Session::disconnect(IGame* game, const std::string& why)
     if (net_)
         net_->disconnect();
     if (state_ != SessionState::Offline)
-        add_chat("", "Desconectado: " + why, now_ms_);
+        add_chat("", trs("Disconnected: ", "Desconectado: ") + localize(why), now_ms_);
     state_ = SessionState::Offline;
     clear_world(game);
     my_id_ = kNoPlayer;
@@ -96,9 +97,19 @@ void Session::send_chat(const std::string& text)
     const std::string t = sanitize_text(text, kMaxChatLen);
     if (t.empty() || !net_ || state_ != SessionState::Online)
         return;
-    // "/ir" takes you next to the host, "/ir NAME" next to that player. Local only.
-    if (t == "/ir" || t.rfind("/ir ", 0) == 0) {
-        const std::string who = t.size() > 4 ? t.substr(4) : std::string();
+    // "/goto" takes you next to the host, "/goto NAME" next to that player.
+    // Local only. "/ir" is the Spanish spelling.
+    std::string cmd_arg;
+    bool is_goto = false;
+    for (const char* c : {"/goto", "/ir"}) {
+        const std::string c_s = c;
+        if (t == c_s || t.rfind(c_s + " ", 0) == 0) {
+            is_goto = true;
+            cmd_arg = t.size() > c_s.size() + 1 ? t.substr(c_s.size() + 1) : std::string();
+        }
+    }
+    if (is_goto) {
+        const std::string who = cmd_arg;
         goto_id_ = kNoPlayer;
         goto_host_ = who.empty();
         auto lower = [](std::string x) {
@@ -121,13 +132,14 @@ std::string Session::status_text() const
 {
     switch (state_) {
     case SessionState::Offline:
-        return last_error_.empty() ? "Desconectado" : "Desconectado (" + last_error_ + ")";
+        return last_error_.empty() ? trs("Disconnected", "Desconectado")
+                                   : trs("Disconnected (", "Desconectado (") + localize(last_error_) + ")";
     case SessionState::Connecting:
-        return "Conectando a " + server_address() + "...";
+        return trs("Connecting to ", "Conectando a ") + server_address() + "...";
     case SessionState::Online:
-        return "En linea: " + server_name_ + " (" + server_address() + "), ping " + std::to_string(rtt_ms()) + " ms";
+        return trs("Online: ", "En linea: ") + server_name_ + " (" + server_address() + "), ping " + std::to_string(rtt_ms()) + " ms";
     case SessionState::Reconnecting:
-        return "Reconectando (" + std::to_string(reconnect_attempts_) + "/" + std::to_string(kMaxReconnects) + ")...";
+        return trs("Reconnecting (", "Reconectando (") + std::to_string(reconnect_attempts_) + "/" + std::to_string(kMaxReconnects) + ")...";
     }
     return {};
 }
@@ -136,7 +148,7 @@ std::vector<PlayerInfo> Session::players() const
 {
     std::vector<PlayerInfo> out;
     if (state_ == SessionState::Online)
-        out.push_back({my_id_, cfg_.name + " (vos)", static_cast<uint16_t>(rtt_ms()), true, 0.f, false});
+        out.push_back({my_id_, cfg_.name + tr(" (you)", " (vos)"), static_cast<uint16_t>(rtt_ms()), true, 0.f, false});
     for (const auto& [id, r] : remotes_) {
         PlayerInfo p;
         p.id = id;
@@ -213,7 +225,7 @@ uint64_t Session::pick_ped_model(IGame& game)
                 chosen_ped_model_ = m;
                 break;
             }
-        log(game, LogLevel::Warn, "el modelo de ped configurado no es valido; uso uno de respaldo");
+        log(game, LogLevel::Warn, "the configured ped model is not valid; using a fallback");
     }
     return chosen_ped_model_;
 }
@@ -230,7 +242,7 @@ void Session::tick(IGame& game, double now)
     if (state_ == SessionState::Reconnecting && now >= reconnect_at_ms_ &&
         net_->status() != ClientStatus::Connecting && net_->status() != ClientStatus::Handshake) {
         ++reconnect_attempts_;
-        log(game, LogLevel::Info, "reintentando conexion " + std::to_string(reconnect_attempts_));
+        log(game, LogLevel::Info, "retrying connection " + std::to_string(reconnect_attempts_));
         net_->connect(host_, port_, Hello{kProtocolVersion, cfg_.name, cfg_.mod_version});
         reconnect_at_ms_ = now + kReconnectDelayMs + 8000; // the connect attempt itself takes up to 8 s
     }
@@ -250,15 +262,15 @@ void Session::tick(IGame& game, double now)
         fn();
         perf_add(what, now_ms_f() - t0);
     };
-    timed("vehiculo propio", [&] { manage_local_vehicle(game, me, now); });
-    timed("enviar estado", [&] { send_local_state(game, me, now); });
-    timed("leer ropa", [&] { send_local_outfit(game, me, now); });
-    timed("leer cuerpo", [&] { send_local_body(game, now); });
-    timed("vehiculos", [&] { update_vehicles(game, me, now); });
-    timed("jugadores", [&] { update_remotes(game, me, now); });
+    timed("own vehicle", [&] { manage_local_vehicle(game, me, now); });
+    timed("send state", [&] { send_local_state(game, me, now); });
+    timed("read outfit", [&] { send_local_outfit(game, me, now); });
+    timed("read body", [&] { send_local_body(game, now); });
+    timed("vehicles", [&] { update_vehicles(game, me, now); });
+    timed("players", [&] { update_remotes(game, me, now); });
     update_goto(game, me, now);
-    timed("mundo", [&] { sync_world(game, now); });
-    timed("nombres", [&] { build_name_tags(game, me); });
+    timed("world", [&] { sync_world(game, now); });
+    timed("names", [&] { build_name_tags(game, me); });
 }
 
 void Session::update_goto(IGame& game, const LocalPlayer& me, double now)
@@ -297,7 +309,7 @@ void Session::update_goto(IGame& game, const LocalPlayer& me, double now)
     if (auto gz = game.ground_z(at + Vec3f{0.f, 0.f, 1.5f}); gz && std::fabs(*gz - at.z) < 5.f)
         at.z = *gz;
     game.ped_teleport(me.ped, at, s->heading);
-    log(game, LogLevel::Info, "fui al lado de " + it->second.name);
+    log(game, LogLevel::Info, "moved next to " + it->second.name);
     goto_host_ = false;
     goto_id_ = kNoPlayer;
 }
@@ -352,17 +364,17 @@ void Session::handle_events(IGame& game, double now)
             body_sent_ = false;
             next_outfit_read_ms_ = 0;
             last_error_.clear();
-            add_chat("", (was_reconnect ? "Reconectado a " : "Conectado a ") + server_name_, now);
-            log(game, LogLevel::Info, "conectado como id " + std::to_string(my_id_) + " a '" + server_name_ + "'");
+            add_chat("", (was_reconnect ? trs("Reconnected to ", "Reconectado a ") : trs("Connected to ", "Conectado a ")) + server_name_, now);
+            log(game, LogLevel::Info, "connected as id " + std::to_string(my_id_) + " to '" + server_name_ + "'");
             break;
         }
         case ClientEvent::Kind::Disconnected: {
-            log(game, LogLevel::Warn, "red: " + ev.reason);
-            const bool rejected = ev.reason.rfind("rechazado", 0) == 0;
+            log(game, LogLevel::Warn, "network: " + ev.reason);
+            const bool rejected = ev.reason.rfind("rejected", 0) == 0;
             if ((state_ == SessionState::Online || state_ == SessionState::Reconnecting) && !rejected &&
                 reconnect_attempts_ < kMaxReconnects) {
                 if (state_ == SessionState::Online)
-                    add_chat("", "Se perdio la conexion. Reintentando...", now);
+                    add_chat("", tr("Connection lost. Retrying...", "Se perdio la conexion. Reintentando..."), now);
                 clear_world(&game);
                 state_ = SessionState::Reconnecting;
                 reconnect_at_ms_ = now + kReconnectDelayMs;
@@ -370,7 +382,7 @@ void Session::handle_events(IGame& game, double now)
                 last_error_ = ev.reason;
                 clear_world(&game);
                 if (state_ != SessionState::Offline)
-                    add_chat("", "Desconectado: " + ev.reason, now);
+                    add_chat("", trs("Disconnected: ", "Desconectado: ") + localize(ev.reason), now);
                 state_ = SessionState::Offline;
                 my_id_ = kNoPlayer;
             }
@@ -390,7 +402,7 @@ void Session::on_message(IGame& game, const Message& msg, double now)
         r.id = m->id;
         r.name = m->name;
         r.buf = InterpBuffer<PlayerState>(InterpConfig{cfg_.interp_delay_ms, 250.0, 32});
-        log(game, LogLevel::Info, "jugador " + m->name + " (id " + std::to_string(m->id) + ")");
+        log(game, LogLevel::Info, "player " + m->name + " (id " + std::to_string(m->id) + ")");
     } else if (auto* m = std::get_if<PlayerLeave>(&msg)) {
         auto it = remotes_.find(m->id);
         if (it != remotes_.end()) {
@@ -415,7 +427,7 @@ void Session::on_message(IGame& game, const Message& msg, double now)
             r.dress_failures = 0;
             r.dress_retry_ms = 0;
             log(game, LogLevel::Info,
-                "ropa de " + r.name + ": " + std::to_string(m->items.size()) + " piezas (version " +
+                "outfit of " + r.name + ": " + std::to_string(m->items.size()) + " items (version " +
                     std::to_string(m->revision) + ")");
         }
     } else if (auto* m = std::get_if<Body>(&msg)) {
@@ -423,7 +435,7 @@ void Session::on_message(IGame& game, const Message& msg, double now)
         if (it != remotes_.end()) {
             it->second.body = m->text;
             it->second.body_next_ms = 0;
-            log(game, LogLevel::Info, "cuerpo de " + it->second.name + " recibido (" + std::to_string(m->text.size()) + " bytes)");
+            log(game, LogLevel::Info, "body of " + it->second.name + " received (" + std::to_string(m->text.size()) + " bytes)");
         }
     } else if (auto* m = std::get_if<PlayerPing>(&msg)) {
         auto it = remotes_.find(m->id);
@@ -444,7 +456,7 @@ void Session::on_message(IGame& game, const Message& msg, double now)
                 v.local_origin = true;
                 v.spawn = NetVehicle::Spawn::Ready;
                 pending_claims_.erase(pc);
-                log(game, LogLevel::Info, "mi vehiculo ahora es compartido (id " + std::to_string(v.net_id) + ")");
+                log(game, LogLevel::Info, "my vehicle is now shared (id " + std::to_string(v.net_id) + ")");
             }
         }
     } else if (auto* m = std::get_if<VehicleState>(&msg)) {
@@ -462,7 +474,7 @@ void Session::on_message(IGame& game, const Message& msg, double now)
                 v.owner = m->owner;
                 v.buf.clear();
                 if (m->owner == my_id_)
-                    log(game, LogLevel::Info, "ahora manejo el vehiculo " + std::to_string(v.net_id));
+                    log(game, LogLevel::Info, "now driving vehicle " + std::to_string(v.net_id));
             }
         }
     } else if (auto* m = std::get_if<VehicleRemove>(&msg)) {
@@ -483,10 +495,10 @@ void Session::on_message(IGame& game, const Message& msg, double now)
             auto it = remotes_.find(m->from);
             from = it != remotes_.end() ? it->second.name : "?";
         }
-        add_chat(from, m->text, now);
+        add_chat(from, m->from == kNoPlayer ? localize(m->text) : m->text, now);
     } else if (auto* m = std::get_if<Reject>(&msg)) {
         last_error_ = m->reason;
-        add_chat("", "El servidor rechazo la conexion: " + m->reason, now);
+        add_chat("", trs("The server refused the connection: ", "El servidor rechazo la conexion: ") + localize(m->reason), now);
     }
 }
 
@@ -680,23 +692,23 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
         v.spawn = NetVehicle::Spawn::None;
         v.retry_after_ms = now + 3000.0 * std::min(v.spawn_failures, 5);
         game.release_model(v.model);
-        log(game, LogLevel::Warn, "no se pudo crear el vehiculo " + std::to_string(v.net_id) + ": " + why);
+        log(game, LogLevel::Warn, "could not create vehicle " + std::to_string(v.net_id) + ": " + why);
     };
     switch (v.spawn) {
     case NetVehicle::Spawn::None:
         if (v.created_count > 0 && adopt(6.f)) {
-            log(game, LogLevel::Info, "vehiculo " + std::to_string(v.net_id) + " recuperado (ya estaba)");
+            log(game, LogLevel::Info, "vehicle " + std::to_string(v.net_id) + " taken back (it was already there)");
             return;
         }
         // Safety net: never keep making copies of the same car.
         if (v.created_count >= 3 && now - v.first_created_ms < 60000.0) {
             v.retry_after_ms = v.first_created_ms + 60000.0;
-            log(game, LogLevel::Warn, "vehiculo " + std::to_string(v.net_id) + ": demasiadas copias, espero 1 minuto");
+            log(game, LogLevel::Warn, "vehicle " + std::to_string(v.net_id) + ": too many copies, waiting 1 minute");
             return;
         }
         if (!game.model_valid(v.model)) {
             v.retry_after_ms = now + 60000;
-            log(game, LogLevel::Warn, "modelo de vehiculo desconocido en este juego");
+            log(game, LogLevel::Warn, "vehicle model unknown in this game");
             return;
         }
         game.request_model(v.model);
@@ -705,7 +717,7 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
         break;
     case NetVehicle::Spawn::WaitModel: {
         if (now - v.spawn_started_ms > kSpawnModelTimeoutMs)
-            return fail("el modelo no cargo");
+            return fail("the model did not load");
         if (!game.model_loaded(v.model))
             return;
         const Vec3f at = pos + Vec3f{0.f, 0.f, 0.5f};
@@ -713,7 +725,7 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
         if (rc == 0)
             return;
         if (rc < 0)
-            return fail("el juego rechazo el pedido");
+            return fail("the game refused the request");
         if (v.created_count == 0 || now - v.first_created_ms >= 60000.0) {
             v.created_count = 0;
             v.first_created_ms = now;
@@ -727,7 +739,7 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
         if (now - v.spawn_requested_ms > kSpawnFindTimeoutMs) {
             if (adopt(15.f)) // it did appear, a bit further away
                 return;
-            return fail("no aparecio");
+            return fail("it did not appear");
         }
         const EntityRef e = game.find_new_vehicle(v.model, pos, 8.f, taken());
         if (!e.valid())
@@ -738,7 +750,7 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
         game.setup_remote_vehicle(e);
         game.release_model(v.model);
         game.drive_vehicle(e, pos, rot, latest ? latest->vel : Vec3f{}, true);
-        log(game, LogLevel::Info, "vehiculo " + std::to_string(v.net_id) + " creado");
+        log(game, LogLevel::Info, "vehicle " + std::to_string(v.net_id) + " created");
         break;
     }
     case NetVehicle::Spawn::Ready:
@@ -776,7 +788,7 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
         }
         r.distance = dist(sample->pos, me.pos);
         if (r.spawn == Remote::Spawn::Ready && (!r.ped.valid() || !game.entity_exists(r.ped))) {
-            log(game, LogLevel::Warn, "el ped de " + r.name + " desaparecio; lo vuelvo a crear");
+            log(game, LogLevel::Warn, "the ped of " + r.name + " disappeared; creating it again");
             r.ped = {};
             r.spawn = Remote::Spawn::None;
         }
@@ -827,7 +839,7 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
             if (idx < fb.size())
                 chosen_ped_model_ = fb[idx];
         }
-        log(game, LogLevel::Warn, "no se pudo crear el ped de " + r.name + ": " + why);
+        log(game, LogLevel::Warn, "could not create the ped of " + r.name + ": " + why);
     };
     switch (r.spawn) {
     case Remote::Spawn::None:
@@ -848,7 +860,7 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         break;
     case Remote::Spawn::WaitModel: {
         if (now - r.spawn_started_ms > kSpawnModelTimeoutMs)
-            return fail("el modelo no cargo");
+            return fail("the model did not load");
         if (!game.model_loaded(r.model))
             return;
         Vec3f at = s.pos;
@@ -858,7 +870,7 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         if (rc == 0)
             return;
         if (rc < 0)
-            return fail("el juego rechazo el pedido");
+            return fail("the game refused the request");
         r.spawn = Remote::Spawn::Requested;
         r.spawn_requested_ms = now;
         r.spawn_pos = at;
@@ -866,7 +878,7 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
     }
     case Remote::Spawn::Requested: {
         if (now - r.spawn_requested_ms > kSpawnFindTimeoutMs)
-            return fail("no aparecio");
+            return fail("it did not appear");
         const LocalPlayer me = game.read_local();
         const EntityRef ped = game.find_new_ped(r.model, r.spawn_pos, 4.f, known_entities(me));
         if (!ped.valid())
@@ -880,7 +892,7 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         game.setup_remote_ped(ped);
         game.release_model(r.model);
         game.ped_teleport(ped, r.spawn_pos, s.heading);
-        log(game, LogLevel::Info, "ped de " + r.name + " creado");
+        log(game, LogLevel::Info, "ped of " + r.name + " created");
         break;
     }
     case Remote::Spawn::Ready:
@@ -1039,8 +1051,8 @@ void Session::send_local_body(IGame& game, double now)
     auto text = game.read_body();
     if (!modmee_logged_) {
         modmee_logged_ = true;
-        log(game, LogLevel::Info, text ? "Modmee para vimp encontrado: el cuerpo se sincroniza"
-                                       : "Modmee para vimp no esta: solo se sincroniza la ropa");
+        log(game, LogLevel::Info, text ? "Modmee for vimp found: bodies are synced"
+                                       : "Modmee for vimp not found: only outfits are synced");
     }
     if (!text)
         return;
@@ -1054,7 +1066,7 @@ void Session::send_local_body(IGame& game, double now)
     my_body_ = *text;
     body_sent_ = true;
     net_->send(Body{kNoPlayer, ++my_body_rev_, my_body_});
-    log(game, LogLevel::Info, "mi cuerpo enviado (" + std::to_string(my_body_.size()) + " bytes)");
+    log(game, LogLevel::Info, "my body sent (" + std::to_string(my_body_.size()) + " bytes)");
 }
 
 void Session::update_body(IGame& game, Remote& r, double now)
@@ -1089,8 +1101,8 @@ void Session::send_local_outfit(IGame& game, const LocalPlayer& me, double now)
     const double read_ms = now_ms_f() - t0;
     if (read_ms > 15.0 && outfit_read_interval_ms_ < 15000) {
         outfit_read_interval_ms_ = 15000;
-        log(game, LogLevel::Warn, "leer la ropa tardo " + std::to_string(static_cast<int>(read_ms)) +
-                                      " ms: la leo cada 15 s en vez de cada 2 s");
+        log(game, LogLevel::Warn, "reading the outfit took " + std::to_string(static_cast<int>(read_ms)) +
+                                      " ms: reading it every 15 s instead of every 2 s");
     }
     if (!items || items->empty())
         return;
@@ -1111,7 +1123,7 @@ void Session::send_local_outfit(IGame& game, const LocalPlayer& me, double now)
     ++my_outfit_rev_;
     net_->send(Appearance{kNoPlayer, my_outfit_rev_, me.model, my_outfit_});
     log(game, LogLevel::Info,
-        "mi ropa: " + std::to_string(my_outfit_.size()) + " piezas enviadas (version " +
+        "my outfit: " + std::to_string(my_outfit_.size()) + " items sent (version " +
             std::to_string(my_outfit_rev_) + ")");
 }
 
@@ -1130,12 +1142,12 @@ void Session::update_dress(IGame& game, Remote& r, double now)
         r.dressed_rev = r.outfit_rev;
         if (refused > 0)
             log(game, LogLevel::Warn,
-                "ropa de " + r.name + ": el juego no acepto " + std::to_string(refused) + " de " +
-                    std::to_string(r.outfit.size()) + " piezas");
+                "outfit of " + r.name + ": the game refused " + std::to_string(refused) + " of " +
+                    std::to_string(r.outfit.size()) + " items");
         if (r.dress_job < 0) {
             ++r.dress_failures;
             r.dress_retry_ms = now + 3000.0 * r.dress_failures;
-            log(game, LogLevel::Warn, "no se pudo empezar a vestir a " + r.name);
+            log(game, LogLevel::Warn, "could not start dressing " + r.name);
         }
         return;
     }
@@ -1147,12 +1159,12 @@ void Session::update_dress(IGame& game, Remote& r, double now)
     if (st == 1) {
         r.dressed = true;
         r.dress_failures = 0;
-        log(game, LogLevel::Info, "copia de " + r.name + " vestida con su ropa");
+        log(game, LogLevel::Info, "copy of " + r.name + " dressed in their outfit");
     } else {
         ++r.dress_failures;
         r.dress_retry_ms = now + 3000.0 * r.dress_failures;
         log(game, LogLevel::Warn,
-            std::string("no se pudo vestir a ") + r.name + (st == 0 ? " (tardo demasiado)" : " (el juego lo rechazo)"));
+            std::string("could not dress ") + r.name + (st == 0 ? " (took too long)" : " (the game refused)"));
         if (r.dress_failures >= 4 && r.copy_slot >= 0 &&
             r.model == cfg_.copy_models[static_cast<std::size_t>(r.copy_slot)]) {
             // This model won't wear it: build the copy again from the next one.
@@ -1160,7 +1172,7 @@ void Session::update_dress(IGame& game, Remote& r, double now)
             r.copy_slot = -1;
             r.dress_failures = 0;
             r.dress_retry_ms = 0;
-            log(game, LogLevel::Warn, "la copia de " + r.name + " no se deja vestir: pruebo con otro modelo");
+            log(game, LogLevel::Warn, "the copy of " + r.name + " can't be dressed: trying another model");
             despawn_remote(game, r);
         }
     }
@@ -1183,16 +1195,16 @@ void Session::update_blip(IGame& game, Remote& r, Vec3f pos, double now)
         const double t0 = now_ms_f();
         r.blip = game.blip_create(pos);
         const double ms = now_ms_f() - t0;
-        perf_add("crear punto", ms);
+        perf_add("create blip", ms);
         r.blip_pos = pos;
         r.blip_next_move_ms = now + 250;
         if (ms > 50.0)
-            log(game, LogLevel::Warn, "crear el punto del mapa tardo " + std::to_string(static_cast<int>(ms)) + " ms");
+            log(game, LogLevel::Warn, "creating the map blip took " + std::to_string(static_cast<int>(ms)) + " ms");
         if (r.blip == 0) {
             r.blip_retry_ms = now + 5000;
-            log(game, LogLevel::Warn, "no se pudo crear el punto en el mapa para " + r.name);
+            log(game, LogLevel::Warn, "could not create the map blip for " + r.name);
         } else {
-            log(game, LogLevel::Info, "punto en el mapa para " + r.name);
+            log(game, LogLevel::Info, "map blip for " + r.name);
         }
         return;
     }
@@ -1204,7 +1216,7 @@ void Session::update_blip(IGame& game, Remote& r, Vec3f pos, double now)
     const double t0 = now_ms_f();
     game.blip_move(r.blip, pos);
     const double ms = now_ms_f() - t0;
-    perf_add("punto del mapa", ms);
+    perf_add("map blip", ms);
     if (ms > 20.0) {
         // The game took too long to move a map dot: turn the dots off instead of
         // dropping frames (seen as 1-3 fps with 0.2.0 on some setups).
@@ -1212,8 +1224,8 @@ void Session::update_blip(IGame& game, Remote& r, Vec3f pos, double now)
         for (auto& [id, other] : remotes_)
             remove_blip(game, other);
         log(game, LogLevel::Warn,
-            "mover el punto del mapa tardo " + std::to_string(static_cast<int>(ms)) +
-                " ms: apago los puntos del mapa para no trabar el juego");
+            "moving the map blip took " + std::to_string(static_cast<int>(ms)) +
+                " ms: turning map blips off so the game doesn't stutter");
     }
 }
 

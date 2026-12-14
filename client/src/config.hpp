@@ -22,16 +22,17 @@ struct Hotkey {
     static Hotkey parse(const std::string& text);
 };
 
-// Name of a virtual key ("F8", "T", "Espacio"...).
+// Name of a virtual key ("F8", "T", "Space"...).
 std::string key_name(uint32_t vk);
 // True for Shift / Ctrl / Alt / Windows keys, which cannot be a hotkey alone.
 bool is_modifier_key(uint32_t vk);
 
 struct PluginConfig {
-    std::string name = "Jugador";
+    std::string name = "Player";
+    std::string language;               // "en" or "es"; empty = decided by load()
     std::string last_host;              // "ip" or "ip:port"
     uint16_t port = 7777;
-    std::string server_name;            // empty = "Partida de <name>"
+    std::string server_name;            // empty = "<name>'s game"
     int max_players = 8;
     Hotkey menu_key{0x77};              // F8
     Hotkey chat_key{0x54};              // T

@@ -1,38 +1,44 @@
 # vimp
 
-Mod multijugador no oficial para jugar entre amigos. Funciona como plugin de VISE, asi que sirve en cualquier emulador compatible con VISE (Vodka, LarpCity, Darner, Old Wolf / VIctory, Vesper...). Instalacion paso a paso para cada uno: ver [packaging/LEEME.txt](packaging/LEEME.txt), que tambien va dentro del zip.
-Cada jugador usa su propia copia del juego; este repositorio solo tiene código nuestro
-(nada del juego, ni ejecutables, ni assets, ni offsets copiados a mano).
+Unofficial multiplayer mod for playing with friends. It runs as a VISE plugin, so it works in any VISE-compatible emulator (Vodka, LarpCity, Darner, Old Wolf / VIctory, Vesper...). Step-by-step install for each one: see [packaging/README.txt](packaging/README.txt) (in Spanish: [packaging/LEEME.txt](packaging/LEEME.txt)); both go inside the zip.
 
-Estado: MVP en construcción (hitos H0 a H5 del plan). Instrucciones para jugadores en
-[`packaging/LEEME.txt`](packaging/LEEME.txt).
+The in-game menu and messages are in English or Spanish (F8 -> Language, or `language=en|es` in `plugins/vimp.ini`).
 
-## Piezas
+Every player uses their own copy of the game; this repository only has our own code
+(nothing from the game: no executables, no assets, no hand-copied offsets).
 
-| Carpeta | Qué es |
+Status: MVP under construction (milestones H0 to H5 done, plus outfit and body sync).
+
+## Download
+
+Releases: <https://github.com/Galahad555/vimp/releases>. The zip has `plugins/vimp-client.asi`, `vimp-server.exe`, `vimp-bot.exe`, the READMEs and two helper scripts.
+
+## Parts
+
+| Folder | What it is |
 | --- | --- |
-| `proto/` | Protocolo v1 (mensajes, serialización) e interpolación. Solo cabeceras. |
-| `net/` | Cliente ENet en su propio hilo y búsqueda de partidas en la LAN (UDP 7778). |
-| `server/` | Núcleo del servidor (`vimp_server_core`) y `vimp-server.exe`. El mismo núcleo corre dentro del plugin cuando un jugador elige "Hostear". |
-| `client/` | `Session` (lógica de sincronización, independiente del juego), `ViseGame` (natives de VISE), la UI (F8, chat, nombres) y el plugin `vimp-client.asi`. |
-| `bot/` | `vimp-bot.exe`: jugador falso para probar con una sola PC. |
-| `tests/` | Pruebas: protocolo, interpolación, búsqueda LAN, rechazos del servidor, y una sesión completa de dos clientes contra un servidor real con mundos simulados (`tests/fake_game.hpp`). |
-| `third_party/vise/` | Cabeceras del SDK de VISE 0.5.0 (MIT), sin cambios. |
+| `proto/` | Protocol (messages, serialization) and interpolation. Headers only. |
+| `net/` | ENet client on its own thread and LAN game discovery (UDP 7778). |
+| `server/` | Server core (`vimp_server_core`) and `vimp-server.exe`. The same core runs inside the plugin when a player picks "Host". |
+| `client/` | `Session` (sync logic, independent of the game), `ViseGame` (VISE natives), the UI (F8, chat, names, languages) and the `vimp-client.asi` plugin. |
+| `bot/` | `vimp-bot.exe`: a fake player for testing with a single PC. |
+| `tests/` | Tests: protocol, interpolation, LAN discovery, server rejections, and a full session of two clients against a real server with simulated worlds (`tests/fake_game.hpp`). |
+| `third_party/vise/` | VISE 0.5.0 SDK headers (MIT), unchanged. |
 
-## Cómo funciona
+## How it works
 
-- Red: ENet sobre UDP, puerto 7777. Canal 0 confiable (conexión, chat, autos, dueños), canal 1 no confiable (posiciones a 20 Hz).
-- Sin abrir puertos: el host juega en LAN; los amigos lo encuentran con "Buscar partidas en la LAN" (broadcast por cada adaptador de red, así funciona también con Radmin VPN, Hamachi o ZeroTier) o escribiendo su IP.
-- Autoridad del dueño: cada cliente manda su personaje y el auto que maneja. El servidor reenvía, limita velocidades y decide quién es dueño de cada auto (pasa al que se sienta al volante).
-- Los demás se dibujan 100 ms atrasados, interpolando entre estados y extrapolando un poco si llegan tarde.
-- Jugadores remotos: un ped genérico (placeholder) creado con `VISE::_CREATE_PED`, visible, de misión, invencible y sin reacciones; se mueve con `TASK_GO_STRAIGHT_TO_COORD` (caminar/correr/esprintar según la velocidad) y se teletransporta si se aleja más de 6 m.
-- Autos remotos: el mismo modelo, creado con `VISE::_CREATE_VEHICLE`, movido con rotación y velocidad corregida cada frame.
-- Mundo: el primer jugador (normalmente el host) manda hora y clima cada 5 s; los demás los aplican si difieren.
-- Los natives solo se llaman desde el tick de VISE (hilo del script); la red vive en su propio hilo.
+- Network: ENet over UDP, port 7777. Channel 0 reliable (connection, chat, cars, owners), channel 1 unreliable (positions at 20 Hz).
+- No port forwarding: the host plays on LAN; friends find the game with "Find LAN games" (broadcast on every network adapter, so it also works with Radmin VPN, Hamachi or ZeroTier) or by typing its IP. Joining puts you next to the host; `/goto [name]` in chat moves you next to a player.
+- Owner authority: each client sends its character and the car it drives. The server relays, limits speeds and decides who owns each car (it passes to whoever takes the wheel).
+- Others are drawn 100 ms behind, interpolating between states and extrapolating a little when packets are late. Copies are snapped to the local ground.
+- Remote players: a ped created with `VISE::_CREATE_PED` (mission entity, invincible, no reactions), dressed in the player's outfit and, with Modmee for vimp, given their body; moved with `TASK_GO_STRAIGHT_TO_COORD` (walk/run/sprint by speed) and teleported if it drifts more than 6 m.
+- Remote cars: the same model, created with `VISE::_CREATE_VEHICLE`, moved with rotation and corrected velocity every frame. A client never stacks a second copy of the same car: it takes back the one already there.
+- World: the first player (usually the host) sends time and weather every 5 s; the others apply them when they differ. Parked cars, traffic and pedestrians are still local to each PC.
+- Natives are only called from the VISE tick (script thread); networking lives on its own thread.
 
-## Compilar
+## Build
 
-Requisitos: CMake 3.24+, un compilador C++20. ENet se descarga solo (FetchContent, v1.3.18).
+Requirements: CMake 3.24+, a C++20 compiler. ENet is downloaded automatically (FetchContent, v1.3.18).
 
 ```
 cmake -S . -B build -A x64            # Windows (Visual Studio 2022)
@@ -40,34 +46,36 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-En Linux se compila todo igual (el plugin sale como `.so`, útil para pruebas). GitHub Actions compila Windows y Linux en cada push y deja el zip `vimp-windows-x64` como artefacto; un tag `v*` crea una release.
+On Linux everything builds the same way (the plugin comes out as a `.so`, useful for tests). GitHub Actions builds Windows and Linux on every push and keeps the `vimp-windows-x64` zip as an artifact; publishing a release attaches the zip to it.
 
-## Pruebas sin el juego
+## Testing without the game
 
 ```
-build/tests/vimp-tests            # todo
-build/tests/vimp-tests session    # dos clientes + servidor + mundos simulados
+build/tests/vimp-tests            # everything
+build/tests/vimp-tests session    # two clients + server + simulated worlds
 vimp-server --port 7777
-vimp-bot --host 127.0.0.1          # te sigue por tu camino
-vimp-bot --host 127.0.0.1 --mode run  # o da vueltas
+vimp-bot --host 127.0.0.1             # follows you along your own path
+vimp-bot --host 127.0.0.1 --mode run  # or runs in circles
 ```
 
-## Hitos
+Bot chat commands: `!follow`, `!come`, `!walk`, `!run`, `!drive`, `!outfit` (Spanish spellings work too).
 
-- H0 repo y plugin que carga · H1 lectura del jugador (overlay de datos) · H2 servidor, bot y menú · H3 dos jugadores a pie · H4 vehículos · H5 hora/clima, chat, nombres, reconexión.
-- Después: H6 personaje (apariencia sincronizada), H7 servidores públicos (lista, contraseñas, relay/NAT).
+## Milestones
 
-## Límites conocidos del MVP
+- H0 repo and loading plugin · H1 player read-out (data overlay) · H2 server, bot and menu · H3 two players on foot · H4 vehicles · H5 time/weather, chat, names, reconnection.
+- Then: H6 character (synced look, done for outfits and Modmee bodies), H7 public servers (list, passwords, relay/NAT).
 
-- Mientras escribís en el chat, el juego también recibe las teclas.
-- El tráfico y los peatones son distintos en cada PC.
-- Armas y daño no se sincronizan todavía.
+## Known limits
 
-Licencia MIT.
+- Traffic, parked cars and pedestrians are different on each PC.
+- Weapons and damage are not synced yet.
+- Aiming at another player shows the copy's model name instead of the player's name.
+
+MIT license.
 
 ## Modmee
 
-El cuerpo hecho en Modmee se sincroniza con [Modmee para vimp](https://github.com/Galahad555/modmee-vimp), un fork de
-[Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) (GPL-3.0) que agrega una interfaz para
-otros mods (`modmee_ext`). vimp solo la llama en tiempo de ejecucion: no incluye codigo de Modmee. Modmee incluye
-trabajo de KLVS and Z-ROX.
+Bodies made in Modmee are synced with [Modmee for vimp](https://github.com/Galahad555/modmee-vimp), a fork of
+[Modmee Character Editor](https://github.com/Modmee/modmee-character-editor) (GPL-3.0) that adds an interface for
+other mods (`modmee_ext`). vimp only calls it at run time: it contains no Modmee code. Modmee includes
+work by KLVS and Z-ROX.

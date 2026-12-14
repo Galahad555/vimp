@@ -105,26 +105,26 @@ void NetClient::run(std::string host, uint16_t port, Hello hello)
 
     lib_ = std::make_unique<NetLibrary>();
     if (!lib_->ok()) {
-        fail("no se pudo iniciar la red (enet_initialize)");
+        fail("could not start networking (enet_initialize)");
         return;
     }
 
     ENetHost* client = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
     if (!client) {
-        fail("no se pudo crear el socket UDP");
+        fail("could not create the UDP socket");
         return;
     }
     ENetAddress addr{};
     if (enet_address_set_host(&addr, host.c_str()) != 0) {
         enet_host_destroy(client);
-        fail("direccion invalida: " + host);
+        fail("invalid address: " + host);
         return;
     }
     addr.port = port;
     ENetPeer* peer = enet_host_connect(client, &addr, kChannelCount, kProtocolVersion);
     if (!peer) {
         enet_host_destroy(client);
-        fail("no se pudo iniciar la conexion");
+        fail("could not start the connection");
         return;
     }
     enet_peer_timeout(peer, 0, 4000, 10000);
@@ -132,7 +132,7 @@ void NetClient::run(std::string host, uint16_t port, Hello hello)
     const uint32_t started = now_ms();
     bool transport_up = false;
     bool ended = false;
-    std::string end_reason = "desconectado";
+    std::string end_reason = "disconnected";
 
     auto send_now = [&](const Message& m) {
         const auto bytes = encode(m);
@@ -146,7 +146,7 @@ void NetClient::run(std::string host, uint16_t port, Hello hello)
 
     while (!stop_ && !ended) {
         if (!transport_up && now_ms() - started > 8000u) {
-            end_reason = "no responde el servidor (tiempo agotado)";
+            end_reason = "server not responding (timed out)";
             break;
         }
         if (transport_up) {
@@ -178,7 +178,7 @@ void NetClient::run(std::string host, uint16_t port, Hello hello)
                         status_ = ClientStatus::Connected;
                         push_event({ClientEvent::Kind::Connected, {}, *msg});
                     } else if (auto* rej = std::get_if<Reject>(&*msg)) {
-                        end_reason = "rechazado: " + rej->reason;
+                        end_reason = "rejected: " + rej->reason;
                         push_event({ClientEvent::Kind::Message, {}, *msg});
                     } else {
                         push_event({ClientEvent::Kind::Message, {}, std::move(*msg)});
@@ -189,9 +189,9 @@ void NetClient::run(std::string host, uint16_t port, Hello hello)
             case ENET_EVENT_TYPE_DISCONNECT:
                 ended = true;
                 if (!transport_up)
-                    end_reason = "no se pudo conectar";
-                else if (end_reason == "desconectado")
-                    end_reason = "conexion perdida con el servidor";
+                    end_reason = "could not connect";
+                else if (end_reason == "disconnected")
+                    end_reason = "connection to the server lost";
                 break;
             default:
                 break;
@@ -201,7 +201,7 @@ void NetClient::run(std::string host, uint16_t port, Hello hello)
             rc = enet_host_check_events(client, &ev);
         }
         if (rc < 0) {
-            end_reason = "error de red";
+            end_reason = "network error";
             break;
         }
     }

@@ -1,5 +1,6 @@
 vimp - multijugador no oficial (prueba)
 =======================================
+(In English: README.txt)
 
 Que necesitas (cada jugador)
   - Windows 10/11, tu propia copia del juego (build 1.0.2.1) funcionando en algun
@@ -22,6 +23,11 @@ Instalar (en cualquier emulador)
   3. Abri el juego como siempre. Arriba a la izquierda vas a ver "vimp ... F8: jugar online".
      La primera vez se crea "plugins\vimp.ini" (ahi podes cambiar tu nombre) y
      "plugins\vimp.log" (el registro que nos sirve si algo falla).
+
+Idioma
+  - El menu y los mensajes vienen en ingles. Para espanol: F8 -> "Language", o en
+    VISE Menu el interruptor "Espanol / Spanish", o language=es en plugins\vimp.ini.
+    Si ya usabas vimp 0.4 o anterior, sigue en espanol.
 
 Abrir el menu de vimp
   - F8, o VISE Menu -> "Extensiones" -> "vimp - Multijugador" (todo lo mismo esta ahi).
@@ -51,7 +57,7 @@ Tu personaje (ropa y apariencia)
     vimp: instala Modmee normal y reemplaza plugins\modmee.asi y
     plugins\modmee_core\modmee_core.dll por los de modmee-vimp. Lo tiene que tener
     cada jugador que quiera que su cuerpo se vea (y el que lo quiere ver).
-    Los sliders de la cara y la voz todavia no se pasan.
+    Los sliders de la cara, el color de pelo y la voz todavia no se pasan.
   - Todos tienen que tener la misma version de vimp (0.4.2).
   - Para probarlo solo: el bot se viste y copia tu cuerpo. Si te cambias, escribi !ropa.
 
@@ -68,7 +74,7 @@ Jugar en LAN (sin abrir puertos)
        No hace falta escribir el puerto: si no se pone, es 7777. Solo se agrega
        (ej. 192.168.100.4:7800) si el host cambio el puerto.
   - Al unirte apareces al lado del host. Despues, en el chat: /ir te lleva al lado del
-    host y /ir NOMBRE al lado de ese jugador.
+    host y /ir NOMBRE al lado de ese jugador (en ingles: /goto).
   - Cada PC tiene su propio mundo: los autos estacionados y la gente de la calle no son
     los mismos para todos. Lo que si se ve igual: los jugadores, sus autos, la hora y
     el clima.
@@ -76,13 +82,14 @@ Jugar en LAN (sin abrir puertos)
 
 Probar solo, con un bot
   1. En el juego: F8 -> "Hostear partida (LAN)".
-  2. Abri "Probar-con-bot.cmd". El bot te sigue por tu mismo camino, unos 2 segundos
+  2. Abri "Test-with-bot.cmd". El bot te sigue por tu mismo camino, unos 2 segundos
      atras: si caminas camina, si corres corre, si te subis a un auto (manejando o de
      acompanante) aparece con su propio auto donde subiste, cuando ya te fuiste, y
      maneja detras tuyo. Nunca se acerca a menos de 3 m a pie u 8 m en auto: si te
      quedas quieto, espera. Si te bajas, deja su auto estacionado y sigue a pie.
   3. En el chat del juego: !seguime lo vuelve a poner a seguirte; !caminar, !correr o
      !manejar lo ponen a dar vueltas en circulo (!ven mueve el circulo a donde estas).
+     Tambien entiende los comandos en ingles: !follow, !walk, !run, !drive, !come, !outfit.
 
 Si algo no anda
   Manda plugins\vimp.log y vise.log (al lado del .exe del emulador).

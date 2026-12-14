@@ -8,10 +8,12 @@
 // By default it follows the first real player it sees, replaying that
 // player's own movement a couple of seconds late (on foot or by car), so it
 // only goes where a real player went: no walking through walls or floating.
-// In chat: "!seguime" makes it follow you, "!ven" moves its circle to you,
-// "!caminar" / "!correr" / "!manejar" switch to the old circle modes. It also dresses like
-// the first player whose look it receives ("!ropa" copies yours again), so
-// the look sync can be tested alone.
+// In chat: "!follow" makes it follow you, "!come" moves its circle to you,
+// "!walk" / "!run" / "!drive" switch to the circle modes. It also dresses
+// like the first player whose look it receives ("!outfit" copies yours
+// again), so the look sync can be tested alone. Every command also has a
+// Spanish spelling (!seguime, !ven, !caminar, !correr, !manejar, !ropa), and
+// the bot answers in the language of the command.
 #include "vimp/discovery.hpp"
 #include "vimp/interp.hpp"
 #include "vimp/net.hpp"
@@ -40,10 +42,10 @@ enum class Mode { Follow, Walk, Run, Drive };
 const char* mode_name(Mode m)
 {
     switch (m) {
-    case Mode::Follow: return "seguir";
-    case Mode::Walk: return "caminar";
-    case Mode::Run: return "correr";
-    case Mode::Drive: return "manejar";
+    case Mode::Follow: return "follow";
+    case Mode::Walk: return "walk";
+    case Mode::Run: return "run";
+    case Mode::Drive: return "drive";
     }
     return "?";
 }
@@ -65,17 +67,17 @@ float heading_from_dir(float dx, float dy) { return std::atan2(-dx, dy); }
 void usage()
 {
     std::puts(
-        "vimp-bot [opciones]\n"
-        "  --host IP        servidor (por defecto 127.0.0.1)\n"
-        "  --port N         puerto (7777)\n"
-        "  --lan            buscar el servidor en la LAN\n"
-        "  --name TEXTO     nombre (Bot)\n"
+        "vimp-bot [options]\n"
+        "  --host IP        server (default 127.0.0.1)\n"
+        "  --port N         port (7777)\n"
+        "  --lan            find the server on the LAN\n"
+        "  --name TEXT      name (Bot)\n"
         "  --mode M         follow | walk | run | drive (follow)\n"
-        "  --delay S        segundos de atraso al seguir (2.5)\n"
-        "  --radius M       radio del circulo en metros (6, o 25 manejando)\n"
-        "  --center X Y Z   centro fijo del circulo (si no, sigue al primer jugador)\n"
-        "  --vehicle 0xHASH modelo del auto para --mode drive\n"
-        "  --seconds N      salir despues de N segundos (0 = nunca)");
+        "  --delay S        seconds behind when following (2.5)\n"
+        "  --radius M       circle radius in metres (6, or 25 when driving)\n"
+        "  --center X Y Z   fixed circle centre (otherwise near the first player)\n"
+        "  --vehicle 0xHASH car model for --mode drive\n"
+        "  --seconds N      quit after N seconds (0 = never)");
 }
 
 } // namespace
@@ -134,15 +136,15 @@ int main(int argc, char** argv)
     std::signal(SIGTERM, on_signal);
 
     if (lan) {
-        std::puts("buscando servidores en la LAN...");
+        std::puts("searching for servers on the LAN...");
         auto found = vimp::discover_lan_servers(1500);
         if (found.empty()) {
-            std::puts("no se encontro ningun servidor en la LAN");
+            std::puts("no server found on the LAN");
             return 1;
         }
         host = found.front().address;
         port = found.front().port;
-        std::printf("encontrado '%s' en %s:%u\n", found.front().name.c_str(), host.c_str(), port);
+        std::printf("found '%s' at %s:%u\n", found.front().name.c_str(), host.c_str(), port);
     }
 
     vimp::NetClient client;
@@ -230,7 +232,7 @@ int main(int argc, char** argv)
         play_t = 0;
         walk.reset();
         leader_car = vimp::kNoVehicle;
-        std::printf("sigo a %s\n", names[id].c_str());
+        std::printf("following %s\n", names[id].c_str());
     };
     std::map<uint16_t, vimp::Appearance> looks;
     std::map<uint16_t, vimp::Body> bodies;
@@ -246,7 +248,7 @@ int main(int argc, char** argv)
         a.id = vimp::kNoPlayer;
         a.revision = ++look_rev;
         client.send(a);
-        std::printf("me visto como %s (%zu piezas)\n", names[from].c_str(), a.items.size());
+        std::printf("dressing like %s (%zu items)\n", names[from].c_str(), a.items.size());
         if (auto b = bodies.find(from); b != bodies.end())
             client.send(vimp::Body{vimp::kNoPlayer, ++body_rev, b->second.text});
         return true;
@@ -260,16 +262,17 @@ int main(int argc, char** argv)
         for (auto& ev : client.poll()) {
             if (ev.kind == vimp::ClientEvent::Kind::Connected) {
                 my_id = std::get<vimp::Welcome>(ev.msg).your_id;
-                std::printf("conectado como id %u a '%s'\n", my_id,
+                std::printf("connected as id %u to '%s'\n", my_id,
                             std::get<vimp::Welcome>(ev.msg).server_name.c_str());
-                say(std::string("hola! soy un bot. modo: ") + mode_name(mode) +
-                    ". escriban !seguime, !ven, !caminar, !correr, !manejar o !ropa");
+                say(std::string("hi! I'm a bot. mode: ") + mode_name(mode) +
+                    ". commands: !follow, !come, !walk, !run, !drive, !outfit "
+                    "(en espanol: !seguime, !ven, !caminar, !correr, !manejar, !ropa)");
             } else if (ev.kind == vimp::ClientEvent::Kind::Disconnected) {
-                std::printf("desconectado: %s\n", ev.reason.c_str());
+                std::printf("disconnected: %s\n", ev.reason.c_str());
                 return 1;
             } else if (auto* j = std::get_if<vimp::PlayerJoin>(&ev.msg)) {
                 names[j->id] = j->name;
-                std::printf("entro %s (id %u)\n", j->name.c_str(), j->id);
+                std::printf("%s joined (id %u)\n", j->name.c_str(), j->id);
             } else if (auto* l = std::get_if<vimp::PlayerLeave>(&ev.msg)) {
                 names.erase(l->id);
                 states.erase(l->id);
@@ -300,7 +303,7 @@ int main(int argc, char** argv)
                 }
                 if (!center) {
                     center = s->pos + vimp::Vec3f{4.f, 4.f, 0.f};
-                    std::printf("doy vueltas cerca de %s (%.1f, %.1f, %.1f)\n", names[s->id].c_str(),
+                    std::printf("circling near %s (%.1f, %.1f, %.1f)\n", names[s->id].c_str(),
                                 s->pos.x, s->pos.y, s->pos.z);
                 }
             } else if (auto* ap = std::get_if<vimp::Appearance>(&ev.msg)) {
@@ -311,29 +314,47 @@ int main(int argc, char** argv)
                 bodies[bd->id] = *bd;
                 if (look_of == vimp::kNoPlayer || look_of == bd->id) {
                     client.send(vimp::Body{vimp::kNoPlayer, ++body_rev, bd->text});
-                    std::printf("copio el cuerpo de %s\n", names[bd->id].c_str());
+                    std::printf("copying the body of %s\n", names[bd->id].c_str());
                 }
             } else if (auto* c = std::get_if<vimp::Chat>(&ev.msg)) {
-                std::printf("[chat] %s: %s\n", c->from ? names[c->from].c_str() : "servidor", c->text.c_str());
+                std::printf("[chat] %s: %s\n", c->from ? names[c->from].c_str() : "server", c->text.c_str());
                 if (c->from == my_id)
                     continue;
-                if (c->text == "!seguime" && names.count(c->from)) {
+                // English command, or its Spanish spelling (then it answers in Spanish).
+                struct Cmd {
+                    const char* en;
+                    const char* es;
+                };
+                static const Cmd kCmds[] = {{"!follow", "!seguime"}, {"!outfit", "!ropa"}, {"!come", "!ven"},
+                                            {"!walk", "!caminar"},   {"!run", "!correr"},  {"!drive", "!manejar"}};
+                std::string cmd;
+                bool es = false;
+                for (const auto& k : kCmds)
+                    if (c->text == k.en || c->text == k.es) {
+                        cmd = k.en;
+                        es = c->text == k.es;
+                    }
+                auto reply = [&](const char* en_text, const char* es_text) { say(es ? es_text : en_text); };
+                if (cmd == "!follow" && names.count(c->from)) {
                     if (mode != Mode::Follow)
                         drop_car();
                     mode = Mode::Follow;
                     follow(c->from);
-                    say("te sigo!");
-                } else if (c->text == "!ropa") {
-                    say(wear(c->from) ? "me pongo tu ropa" : "todavia no me llego tu ropa");
-                } else if (c->text == "!ven" && states.count(c->from)) {
+                    reply("following you!", "te sigo!");
+                } else if (cmd == "!outfit") {
+                    if (wear(c->from))
+                        reply("putting on your clothes", "me pongo tu ropa");
+                    else
+                        reply("your clothes haven't reached me yet", "todavia no me llego tu ropa");
+                } else if (cmd == "!come" && states.count(c->from)) {
                     center = states[c->from].pos + vimp::Vec3f{4.f, 4.f, 0.f};
-                    say("voy!");
-                } else if (c->text == "!caminar" || c->text == "!correr" || c->text == "!manejar") {
-                    const Mode nm = c->text == "!caminar" ? Mode::Walk : c->text == "!correr" ? Mode::Run : Mode::Drive;
+                    reply("coming!", "voy!");
+                } else if (cmd == "!walk" || cmd == "!run" || cmd == "!drive") {
+                    const Mode nm = cmd == "!walk" ? Mode::Walk : cmd == "!run" ? Mode::Run : Mode::Drive;
                     if (nm != Mode::Drive)
                         drop_car();
                     mode = nm;
-                    say(std::string("modo: ") + mode_name(mode));
+                    say((es ? std::string("modo: ") : std::string("mode: ")) + c->text.substr(1));
                 }
             } else if (auto* vst = std::get_if<vimp::VehicleState>(&ev.msg)) {
                 vehicle_rots[vst->net_id] = vst->rot;
@@ -348,7 +369,7 @@ int main(int argc, char** argv)
                         continue;
                     }
                     my_vehicle = vs->net_id;
-                    std::printf("mi auto es el vehiculo %u\n", my_vehicle);
+                    std::printf("my car is vehicle %u\n", my_vehicle);
                 }
             } else if (auto* vr = std::get_if<vimp::VehicleRemove>(&ev.msg)) {
                 vehicle_models.erase(vr->net_id);
@@ -574,8 +595,8 @@ int main(int argc, char** argv)
             }
             if (t - last_log >= 5000.0) {
                 last_log = t;
-                std::printf("pos (%.1f, %.1f, %.1f) modo %s%s ping %u ms\n", pos.x, pos.y, pos.z, mode_name(mode),
-                            in_car ? " (en auto)" : "", client.rtt_ms());
+                std::printf("pos (%.1f, %.1f, %.1f) mode %s%s ping %u ms\n", pos.x, pos.y, pos.z, mode_name(mode),
+                            in_car ? " (in a car)" : "", client.rtt_ms());
             }
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(5));

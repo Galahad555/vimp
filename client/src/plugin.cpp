@@ -7,6 +7,7 @@
 #include "vise_menu_ext_abi.h"
 
 #include "vimp/discovery.hpp"
+#include "vimp/i18n.hpp"
 #include "vimp/net.hpp"
 #include "vimp/server.hpp"
 #include "vimp/session.hpp"
@@ -81,7 +82,7 @@ public:
     }
     void write(vise::Host host, LogLevel lvl, const std::string& text)
     {
-        const char* tag = lvl == LogLevel::Error ? "ERROR" : lvl == LogLevel::Warn ? "AVISO" : lvl == LogLevel::Debug ? "debug" : "info";
+        const char* tag = lvl == LogLevel::Error ? "ERROR" : lvl == LogLevel::Warn ? "WARN" : lvl == LogLevel::Debug ? "debug" : "info";
         {
             std::lock_guard<std::mutex> lk(mu_);
             if (file_) {
@@ -165,7 +166,7 @@ struct Plugin {
         double next_try_ms = 0;
         double next_refresh_ms = 0;
         vise_menu_ext_handle_t submenu = 0, status = 0, ips = 0, players = 0, search = 0, host = 0,
-                               join_last = 0, leave = 0, debug = 0, status_line = 0,
+                               join_last = 0, leave = 0, debug = 0, status_line = 0, language = 0,
                                blips = 0, open_panel = 0;
         vise_menu_ext_handle_t lan[6] = {};
         std::vector<vise_menu_ext_handle_t> all;
@@ -179,7 +180,7 @@ Plugin* g = nullptr;
 void save_config()
 {
     if (g && !g->cfg.save(g->ini_path))
-        g->log(LogLevel::Warn, "no se pudo guardar " + g->ini_path);
+        g->log(LogLevel::Warn, "could not save " + g->ini_path);
 }
 
 void start_lan_search()
@@ -203,7 +204,7 @@ void start_lan_search()
 void join(const std::string& host, uint16_t port)
 {
     g->session->config().name = g->cfg.name;
-    g->log(LogLevel::Info, "uniendose a " + host + ":" + std::to_string(port));
+    g->log(LogLevel::Info, "joining " + host + ":" + std::to_string(port));
     g->session->connect(host, port);
 }
 
@@ -212,14 +213,14 @@ void host_game()
     if (!g->server) {
         ServerConfig sc;
         sc.port = g->cfg.port;
-        sc.name = g->cfg.server_name.empty() ? "Partida de " + g->cfg.name : g->cfg.server_name;
+        sc.name = g->cfg.server_name.empty() ? g->cfg.name + "'s game" : g->cfg.server_name;
         sc.max_players = static_cast<std::size_t>(g->cfg.max_players);
         auto server = std::make_unique<Server>(sc, [](const std::string& s) {
             if (g)
-                g->log(LogLevel::Info, "[servidor] " + s);
+                g->log(LogLevel::Info, "[server] " + s);
         });
         if (!server->start_async()) {
-            g->hosting_error = "No se pudo hostear: " + server->error();
+            g->hosting_error = trs("Could not host: ", "No se pudo hostear: ") + server->error();
             g->log(LogLevel::Error, g->hosting_error);
             g->ui->notify(g->hosting_error, now_ms_f());
             return;
@@ -230,15 +231,15 @@ void host_game()
         std::string ips;
         for (const auto& ip : g->my_ips)
             ips += (ips.empty() ? "" : ", ") + ip;
-        g->log(LogLevel::Info, "hosteando en el puerto " + std::to_string(sc.port) + "; IPs de esta PC: " + ips);
-        g->ui->notify("Partida creada. Tus amigos la ven en 'Buscar partidas en la LAN'", now_ms_f());
+        g->log(LogLevel::Info, "hosting on port " + std::to_string(sc.port) + "; this PC's IPs: " + ips);
+        g->ui->notify(tr("Game created. Your friends see it in 'Find LAN games'", "Partida creada. Tus amigos la ven en 'Buscar partidas en la LAN'"), now_ms_f());
     }
     join("127.0.0.1", g->cfg.port);
 }
 
 void stop_hosting()
 {
-    g->session->disconnect(g->game.get(), "cerraste la partida");
+    g->session->disconnect(g->game.get(), tr("you closed the game", "cerraste la partida"));
     if (g->server) {
         g->server->stop_async();
         g->server->stop();
@@ -250,7 +251,7 @@ void stop_hosting()
 // ---------------------------------------------------------------------------
 // VISE Menu page
 
-constexpr const char* kMenuPage = "vimp_multijugador";
+constexpr const char* kMenuPage = "vimp_multiplayer";
 
 const vise_menu_ext_v1* resolve_menu_ext()
 {
@@ -279,14 +280,14 @@ void VISE_CALL menu_leave(void*)
         if (g->server)
             stop_hosting();
         else
-            g->session->disconnect(g->game.get(), "te desconectaste");
+            g->session->disconnect(g->game.get(), tr("you disconnected", "te desconectaste"));
     });
 }
 void VISE_CALL menu_join_last(void*)
 {
     g->post([] {
         if (g->cfg.last_host.empty()) {
-            g->ui->notify("No hay IP guardada: usa F8 -> Unirse por IP, o last_host en vimp.ini", now_ms_f());
+            g->ui->notify(tr("No saved IP: use F8 -> Join by IP, or last_host in vimp.ini", "No hay IP guardada: usa F8 -> Unirse por IP, o last_host en vimp.ini"), now_ms_f());
             return;
         }
         std::string h;
@@ -332,6 +333,15 @@ void VISE_CALL menu_blips(void*, int32_t on)
         save_config();
     });
 }
+void apply_language();
+void VISE_CALL menu_language(void*, int32_t on)
+{
+    g->post([on] {
+        g->cfg.language = on ? "es" : "en";
+        apply_language();
+        save_config();
+    });
+}
 void VISE_CALL menu_open_panel(void*)
 {
     g->post([] {
@@ -349,8 +359,9 @@ void try_attach_menu(double now)
     const vise_menu_ext_v1* ext = resolve_menu_ext();
     if (!ext)
         return;
-    if (ext->register_submenu(kMenuPage, "vimp - Multijugador",
-                              "Jugar online con amigos: hostear, buscar partidas en la LAN o unirse por IP.",
+    if (ext->register_submenu(kMenuPage, tr("vimp - Multiplayer", "vimp - Multijugador"),
+                              tr("Play online with friends: host, find LAN games or join by IP.",
+                                 "Jugar online con amigos: hostear, buscar partidas en la LAN o unirse por IP."),
                               &m.submenu) != VISE_OK)
         return;
     m.ext = ext;
@@ -361,53 +372,64 @@ void try_attach_menu(double now)
         return h;
     };
     if (m.updates) {
-        ext->register_info(kMenuPage, "Estado", "Desconectado", &m.status);
+        ext->register_info(kMenuPage, tr("Status", "Estado"), tr("Disconnected", "Desconectado"), &m.status);
         add(m.status);
     }
-    ext->register_action(kMenuPage, "Buscar partidas en la LAN",
-                         "Busca partidas en tu red (tambien Radmin VPN / Hamachi). Las encontradas aparecen abajo.",
+    ext->register_action(kMenuPage, tr("Find LAN games", "Buscar partidas en la LAN"),
+                         tr("Looks for games on your network (Radmin VPN / Hamachi too). Found games show up below.",
+                            "Busca partidas en tu red (tambien Radmin VPN / Hamachi). Las encontradas aparecen abajo."),
                          &menu_search, nullptr, &m.search);
     add(m.search);
     for (std::size_t i = 0; i < 6; ++i) {
-        ext->register_action(kMenuPage, "-", "Entrar a esta partida", &menu_join_lan,
+        ext->register_action(kMenuPage, "-", tr("Join this game", "Entrar a esta partida"), &menu_join_lan,
                              reinterpret_cast<void*>(static_cast<uintptr_t>(i)), &m.lan[i]);
         add(m.lan[i]);
         if (m.updates && m.lan[i])
             ext->set_visible(m.lan[i], 0);
     }
-    ext->register_action(kMenuPage, "Hostear partida (LAN)",
-                         "Crea una partida en tu PC. Tus amigos la encuentran con 'Buscar partidas en la LAN'.",
+    ext->register_action(kMenuPage, tr("Host a game (LAN)", "Hostear partida (LAN)"),
+                         tr("Creates a game on your PC. Your friends find it with 'Find LAN games'.",
+                            "Crea una partida en tu PC. Tus amigos la encuentran con 'Buscar partidas en la LAN'."),
                          &menu_host, nullptr, &m.host);
     add(m.host);
-    ext->register_action(kMenuPage, "Unirse a la ultima IP",
-                         "Usa la IP guardada (F8 -> Unirse por IP, o last_host en plugins\\vimp.ini).",
+    ext->register_action(kMenuPage, tr("Join the last IP", "Unirse a la ultima IP"),
+                         tr("Uses the saved IP (F8 -> Join by IP, or last_host in plugins\\vimp.ini).",
+                            "Usa la IP guardada (F8 -> Unirse por IP, o last_host en plugins\\vimp.ini)."),
                          &menu_join_last, nullptr, &m.join_last);
     add(m.join_last);
-    ext->register_action(kMenuPage, "Desconectar / cerrar partida", "Sale de la partida (o la cierra si sos el host).",
+    ext->register_action(kMenuPage, tr("Disconnect / close game", "Desconectar / cerrar partida"),
+                         tr("Leaves the game (or closes it if you are the host).", "Sale de la partida (o la cierra si sos el host)."),
                          &menu_leave, nullptr, &m.leave);
     add(m.leave);
-    ext->register_action(kMenuPage, "Abrir el menu de vimp en pantalla",
-                         "Abre el mismo menu que la tecla del menu (ahi tambien se cambian las teclas).",
+    ext->register_action(kMenuPage, tr("Open the vimp menu on screen", "Abrir el menu de vimp en pantalla"),
+                         tr("Opens the same menu as the menu key (keys are changed there too).",
+                            "Abre el mismo menu que la tecla del menu (ahi tambien se cambian las teclas)."),
                          &menu_open_panel, nullptr, &m.open_panel);
     add(m.open_panel);
-    ext->register_toggle(kMenuPage, "Texto de estado arriba siempre",
-                         "Si esta apagado, el texto de arriba a la izquierda aparece solo un rato al conectar.",
+    ext->register_toggle(kMenuPage, "Espanol / Spanish", tr("Menu and messages in Spanish.", "Menu y mensajes en espanol."),
+                         ui_lang() == Lang::Es ? 1 : 0, &menu_language, nullptr, &m.language);
+    add(m.language);
+    ext->register_toggle(kMenuPage, tr("Status text always on top", "Texto de estado arriba siempre"),
+                         tr("When off, the text at the top left shows only for a while after connecting.",
+                            "Si esta apagado, el texto de arriba a la izquierda aparece solo un rato al conectar."),
                          g->cfg.show_status ? 1 : 0, &menu_status_line, nullptr, &m.status_line);
     add(m.status_line);
-    ext->register_toggle(kMenuPage, "Jugadores en el mapa", "Muestra a los otros jugadores como un punto azul.",
+    ext->register_toggle(kMenuPage, tr("Players on the map", "Jugadores en el mapa"),
+                         tr("Shows the other players as a blue dot.", "Muestra a los otros jugadores como un punto azul."),
                          g->cfg.map_blips ? 1 : 0, &menu_blips, nullptr, &m.blips);
     add(m.blips);
-    ext->register_toggle(kMenuPage, "Datos del jugador en pantalla", "Posicion, rumbo, velocidad y vehiculo (prueba H1).",
+    ext->register_toggle(kMenuPage, tr("Player data on screen", "Datos del jugador en pantalla"),
+                         tr("Position, heading, speed and vehicle.", "Posicion, rumbo, velocidad y vehiculo."),
                          g->cfg.debug_overlay ? 1 : 0, &menu_debug, nullptr, &m.debug);
     add(m.debug);
     if (m.updates) {
-        ext->register_info(kMenuPage, "Jugadores", "-", &m.players);
+        ext->register_info(kMenuPage, tr("Players", "Jugadores"), "-", &m.players);
         add(m.players);
-        ext->register_info(kMenuPage, "IPs de esta PC", "-", &m.ips);
+        ext->register_info(kMenuPage, tr("This PC's IPs", "IPs de esta PC"), "-", &m.ips);
         add(m.ips);
     }
     m.attached = true;
-    g->log(LogLevel::Info, "pagina agregada en VISE Menu -> Extensions & Custom Menus -> vimp - Multijugador");
+    g->log(LogLevel::Info, "page added in VISE Menu -> Extensions & Custom Menus -> vimp");
 }
 
 void refresh_menu(double now)
@@ -427,9 +449,9 @@ void refresh_menu(double now)
     ext->set_info_text(m.players, ps.empty() ? "-" : ps.c_str());
     std::string ips;
     for (const auto& ip : describe_addresses(g->cfg.port))
-        ips += (ips.empty() ? "" : ", ") + ip;
+        ips += (ips.empty() ? "" : ", ") + localize(ip);
     ext->set_info_text(m.ips, ips.empty() ? "-" : ips.c_str());
-    ext->set_label(m.search, g->lan_busy ? "Buscando partidas..." : "Buscar partidas en la LAN");
+    ext->set_label(m.search, g->lan_busy ? tr("Searching for games...", "Buscando partidas...") : tr("Find LAN games", "Buscar partidas en la LAN"));
     std::vector<LanServerInfo> found;
     {
         std::lock_guard<std::mutex> lk(g->lan_mu);
@@ -440,7 +462,7 @@ void refresh_menu(double now)
             continue;
         if (i < found.size()) {
             const auto& s = found[i];
-            const std::string label = "  Entrar: " + s.name + " (" + s.address + ") " + std::to_string(s.players) + "/" +
+            const std::string label = trs("  Join: ", "  Entrar: ") + s.name + " (" + s.address + ") " + std::to_string(s.players) + "/" +
                                       std::to_string(s.max_players);
             ext->set_label(m.lan[i], label.c_str());
             ext->set_visible(m.lan[i], 1);
@@ -470,12 +492,25 @@ UiActions make_actions()
     a.host = host_game;
     a.stop_hosting = stop_hosting;
     a.join = join;
-    a.disconnect = [] { g->session->disconnect(g->game.get(), "te desconectaste"); };
+    a.disconnect = [] { g->session->disconnect(g->game.get(), tr("you disconnected", "te desconectaste")); };
     a.save_config = save_config;
     a.apply_config = [] {
         g->session->config().map_blips = g->cfg.map_blips;
+        apply_language();
     };
     return a;
+}
+
+// Switches the language; the VISE Menu page is built again with the new texts.
+void apply_language()
+{
+    const Lang l = parse_lang(g->cfg.language);
+    const bool changed = l != ui_lang();
+    set_ui_lang(l);
+    if (changed && g->menu.attached) {
+        detach_menu();
+        g->menu.next_try_ms = 0;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -603,24 +638,24 @@ void VISE_CALL on_tick(void*, double)
                 g->first_ready_logged = true;
                 const auto& lp = model.local;
                 char buf[256];
-                std::snprintf(buf, sizeof(buf), "jugador listo: pos (%.1f, %.1f, %.1f) rumbo %.2f rad modelo 0x%016llX",
+                std::snprintf(buf, sizeof(buf), "player ready: pos (%.1f, %.1f, %.1f) heading %.2f rad model 0x%016llX",
                               lp.pos.x, lp.pos.y, lp.pos.z, lp.heading, static_cast<unsigned long long>(lp.model));
                 g->log(LogLevel::Info, buf);
             }
-            // Every 10 s, one diagnostic line (useful in the logs Guille sends back).
+            // Every 10 s, one diagnostic line (useful in the logs players send back).
             if (now - g->last_diag_ms > 10000) {
                 g->last_diag_ms = now;
                 const auto& lp = model.local;
                 char buf[256];
-                std::snprintf(buf, sizeof(buf), "estado: pos (%.1f, %.1f, %.1f) vel %.1f vehiculo %s asiento %d | %s",
-                              lp.pos.x, lp.pos.y, lp.pos.z, length(lp.vel), lp.vehicle.valid() ? "si" : "no",
+                std::snprintf(buf, sizeof(buf), "state: pos (%.1f, %.1f, %.1f) speed %.1f vehicle %s seat %d | %s",
+                              lp.pos.x, lp.pos.y, lp.pos.z, length(lp.vel), lp.vehicle.valid() ? "yes" : "no",
                               lp.seat, g->session->status_text().c_str());
                 g->log(LogLevel::Debug, buf);
                 const std::string perf = g->session->take_perf_report();
                 if (!perf.empty())
                     g->log(LogLevel::Debug, perf);
                 if (g->tick_count > 0) {
-                    std::snprintf(buf, sizeof(buf), "tick de vimp: %.2f ms promedio, max %.1f ms (%d ticks)",
+                    std::snprintf(buf, sizeof(buf), "vimp tick: %.2f ms average, max %.1f ms (%d ticks)",
                                   g->tick_total_ms / g->tick_count, g->tick_max_ms, g->tick_count);
                     g->log(LogLevel::Debug, buf);
                 }
@@ -669,10 +704,10 @@ void VISE_CALL on_tick(void*, double)
         ++g->tick_count;
     } catch (const std::exception& e) {
         if (g)
-            g->log(LogLevel::Error, std::string("excepcion en tick: ") + e.what());
+            g->log(LogLevel::Error, std::string("exception in tick: ") + e.what());
     } catch (...) {
         if (g)
-            g->log(LogLevel::Error, "excepcion desconocida en tick");
+            g->log(LogLevel::Error, "unknown exception in tick");
     }
 }
 
@@ -725,17 +760,20 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         g->dir = module_dir();
         g->ini_path = g->dir + "/vimp.ini";
         g->logger.open(g->dir + "/vimp.log");
-        if (!g->cfg.load(g->ini_path))
+        if (!g->cfg.load(g->ini_path)) {
+            g->cfg.language = "en";
             save_config(); // write the defaults so the player can find and edit them
-        g->log(LogLevel::Info, std::string("vimp ") + VIMP_VERSION + " cargado (protocolo v" +
+        }
+        set_ui_lang(parse_lang(g->cfg.language));
+        g->log(LogLevel::Info, std::string("vimp ") + VIMP_VERSION + " loaded (protocol v" +
                                    std::to_string(kProtocolVersion) + ", VISE ABI " + std::to_string(host->abi_major) +
                                    "." + std::to_string(host->abi_minor) + ")");
         vise_target_image_info_v1 img{};
         img.size = sizeof(img);
         if (g->host.target_image(&img) == VISE_OK)
-            g->log(LogLevel::Info, "juego: build " + std::string(img.build.data ? img.build.data : "", img.build.len));
+            g->log(LogLevel::Info, "game: build " + std::string(img.build.data ? img.build.data : "", img.build.len));
         else
-            g->log(LogLevel::Warn, "VISE no reconocio el ejecutable del juego (natives no disponibles)");
+            g->log(LogLevel::Warn, "VISE did not recognize the game executable (natives not available)");
 
         g->game = std::make_unique<ViseGame>(g->host, [](LogLevel l, const std::string& s) {
             if (g)
@@ -752,12 +790,12 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         sc.use_player_model = g->cfg.use_player_model;
         sc.sync_bodies = g->cfg.sync_bodies;
         g->game->set_blip_look(g->cfg.blip_style, g->cfg.blip_colour, g->cfg.blip_scale);
-        g->log(LogLevel::Info, "bloqueo de teclado para el juego: " + g->key_guard.install());
+        g->log(LogLevel::Info, "keyboard block for the game: " + g->key_guard.install());
         g->session = std::make_unique<Session>(sc);
         g->ui = std::make_unique<Ui>(g->cfg);
 
         if (const auto st = g->host.register_tick(&on_tick, nullptr, &g->tick); st != VISE_OK) {
-            g->log(LogLevel::Error, std::string("register_tick fallo: ") + vise_status_name(st));
+            g->log(LogLevel::Error, std::string("register_tick failed: ") + vise_status_name(st));
             delete g;
             g = nullptr;
             return st;
@@ -766,9 +804,10 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
             g->has_hud = true;
         if (g->host.has_keyboard() && g->host.register_key(&on_key, nullptr, &g->key) == VISE_OK)
             g->has_keyboard = true;
-        g->log(LogLevel::Info, std::string("dibujo en pantalla: ") + (g->has_hud ? "si" : "NO") +
-                                   ", teclado de VISE: " + (g->has_keyboard ? "si" : "no (uso sondeo de teclas)") +
-                                   ", natives: " + (g->host.has_natives() ? "si" : "no"));
+        g->log(LogLevel::Info, std::string("screen drawing: ") + (g->has_hud ? "yes" : "NO") +
+                                   ", VISE keyboard: " + (g->has_keyboard ? "yes" : "no (polling keys)") +
+                                   ", natives: " + (g->host.has_natives() ? "yes" : "no") +
+                                   ", language: " + g->cfg.language);
         g->log(LogLevel::Info, "config: " + g->ini_path + " | log: " + g->dir + "/vimp.log");
         return VISE_OK;
     } catch (...) {
@@ -792,14 +831,14 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
         detach_menu();
         g->key_guard.uninstall();
         if (g->session)
-            g->session->disconnect(nullptr, "el juego se cerro");
+            g->session->disconnect(nullptr, "the game closed");
         if (g->server) {
             g->server->stop_async();
             g->server->stop();
         }
         if (g->lan_thread.joinable())
             g->lan_thread.join();
-        g->log(LogLevel::Info, "vimp descargado");
+        g->log(LogLevel::Info, "vimp unloaded");
         delete g;
         g = nullptr;
     } catch (...) {

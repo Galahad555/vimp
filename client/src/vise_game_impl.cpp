@@ -103,10 +103,10 @@ void ViseGame::resolve_custom_natives()
     h = 0;
     if (host_.resolve_native_name("VISE::_LOAD_OUTFIT_COLLECTION", &h) == VISE_OK)
         outfit_load_hash_ = h;
-    log(LogLevel::Info, std::string("VISE::_CREATE_PED ") + (create_ped_hash_ ? "disponible" : "NO disponible") +
-                            ", VISE::_CREATE_VEHICLE " + (create_vehicle_hash_ ? "disponible" : "NO disponible") +
-                            ", ropa (_GET_OUTFIT_COLLECTION_ITEM / _LOAD_OUTFIT_COLLECTION) " +
-                            (outfit_item_hash_ && outfit_load_hash_ ? "disponible" : "NO disponible"));
+    log(LogLevel::Info, std::string("VISE::_CREATE_PED ") + (create_ped_hash_ ? "available" : "NOT available") +
+                            ", VISE::_CREATE_VEHICLE " + (create_vehicle_hash_ ? "available" : "NOT available") +
+                            ", outfits (_GET_OUTFIT_COLLECTION_ITEM / _LOAD_OUTFIT_COLLECTION) " +
+                            (outfit_item_hash_ && outfit_load_hash_ ? "available" : "NOT available"));
 }
 
 bool ViseGame::ready()
@@ -222,13 +222,13 @@ void ViseGame::release_model(uint64_t model)
 int ViseGame::request_ped(uint64_t model, Vec3f pos, float heading)
 {
     if (!create_ped_hash_) {
-        warn_once("create_ped", "este VISE no ofrece VISE::_CREATE_PED (hace falta VISE 0.5.0+ y el juego 1.0.2.1): "
-                                "no se pueden mostrar otros jugadores");
+        warn_once("create_ped", "this VISE has no VISE::_CREATE_PED (needs VISE 0.5.0+ and game 1.0.2.1): "
+                                "other players cannot be shown");
         return -1;
     }
     const auto r = inv_.try_call<int32_t>(create_ped_hash_, model, V(pos), heading);
     if (!r) {
-        warn_once("create_ped_call", "VISE::_CREATE_PED fallo al llamarlo");
+        warn_once("create_ped_call", "VISE::_CREATE_PED failed when called");
         return -1;
     }
     return *r == 1 ? 1 : (*r == 0 ? 0 : -1);
@@ -308,7 +308,7 @@ void ViseGame::ped_go_to(EntityRef e, Vec3f target, float move_blend, float fina
     for (uint64_t c : cells)
         nc.push_u64(c);
     if (!inv_.call_raw(N::TASK::TASK_GO_STRAIGHT_TO_COORD, nc))
-        warn_once("go_straight", "TASK_GO_STRAIGHT_TO_COORD fallo");
+        warn_once("go_straight", "TASK_GO_STRAIGHT_TO_COORD failed");
 }
 
 void ViseGame::ped_stand_still(EntityRef e, float heading)
@@ -349,12 +349,12 @@ void ViseGame::ped_leave_vehicle_now(EntityRef ped)
 int ViseGame::request_vehicle(uint64_t model, Vec3f pos, float heading)
 {
     if (!create_vehicle_hash_) {
-        warn_once("create_vehicle", "este VISE no ofrece VISE::_CREATE_VEHICLE: no se pueden mostrar autos de otros");
+        warn_once("create_vehicle", "this VISE has no VISE::_CREATE_VEHICLE: other players' cars cannot be shown");
         return -1;
     }
     const auto r = inv_.try_call<int32_t>(create_vehicle_hash_, model, V(pos), heading);
     if (!r) {
-        warn_once("create_vehicle_call", "VISE::_CREATE_VEHICLE fallo al llamarlo");
+        warn_once("create_vehicle_call", "VISE::_CREATE_VEHICLE failed when called");
         return -1;
     }
     return *r == 1 ? 1 : (*r == 0 ? 0 : -1);
@@ -555,7 +555,7 @@ std::optional<std::vector<uint64_t>> ViseGame::read_outfit(EntityRef ped)
     for (const uint64_t copy : copies) {
         const uint32_t coll = static_cast<uint32_t>(inv_.call<int32_t>(kRequestOutfitCollection));
         if (!collection_valid(coll)) {
-            warn_once("outfit_read", "no hay colecciones de ropa libres para leer la ropa del jugador");
+            warn_once("outfit_read", "no free outfit collections to read the player's outfit");
             break;
         }
         if (inv_.call<bool>(copy, H(ped), static_cast<int32_t>(coll))) {
@@ -571,8 +571,8 @@ std::optional<std::vector<uint64_t>> ViseGame::read_outfit(EntityRef ped)
             }
         } else {
             warn_once(copy == kCopyPedOutfitToCollection ? "outfit_copy" : "appearance_copy",
-                      copy == kCopyPedOutfitToCollection ? "_COPY_PED_OUTFIT_TO_COLLECTION fallo con el jugador"
-                                                         : "_COPY_APPEARANCE_OF_PED_TO_COLL fallo con el jugador");
+                      copy == kCopyPedOutfitToCollection ? "_COPY_PED_OUTFIT_TO_COLLECTION failed on the player"
+                                                         : "_COPY_APPEARANCE_OF_PED_TO_COLL failed on the player");
         }
         inv_.call<void>(kReleaseOutfitCollection, static_cast<int32_t>(coll));
     }
@@ -608,7 +608,7 @@ int32_t ViseGame::outfit_begin(const std::vector<uint64_t>& items, int& refused)
         return -1;
     }
     if (!inv_.call<bool>(outfit_load_hash_, c)) {
-        warn_once("outfit_load", "VISE::_LOAD_OUTFIT_COLLECTION no acepto la ropa");
+        warn_once("outfit_load", "VISE::_LOAD_OUTFIT_COLLECTION did not accept the outfit");
         inv_.call<void>(kReleaseOutfitCollection, c);
         return -1;
     }
@@ -715,7 +715,7 @@ int32_t ViseGame::blip_create(Vec3f pos)
 {
     int32_t blip = inv_.call<int32_t>(kBlipAddForCoords, blip_style_, V(pos));
     if (blip == 0) {
-        warn_once("blip", "BLIP_ADD_FOR_COORDS no devolvio un punto para el mapa");
+        warn_once("blip", "BLIP_ADD_FOR_COORDS returned no map blip");
         return 0;
     }
     if (blip_colour_ != 0)
@@ -740,7 +740,7 @@ void ViseGame::blip_remove(int32_t& blip)
     alignas(16) int32_t handle[4] = {blip, 0, 0, 0};
     inv_.call<void>(kRemoveBlip, &handle[0]);
     if (handle[0] != 0)
-        log(LogLevel::Warn, "REMOVE_BLIP no borro el punto " + std::to_string(blip));
+        log(LogLevel::Warn, "REMOVE_BLIP did not remove blip " + std::to_string(blip));
     blip = 0;
 }
 

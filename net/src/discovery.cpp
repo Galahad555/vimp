@@ -310,9 +310,9 @@ std::vector<std::string> describe_addresses(uint16_t port)
         if (port != kDefaultPort)
             s += ":" + std::to_string(port);
         if (a.kind == "LAN")
-            s += " (tu red" + (a.adapter.empty() ? std::string() : ", " + a.adapter) + ")";
+            s += " (your network" + (a.adapter.empty() ? std::string() : ", " + a.adapter) + ")";
         else if (a.kind == "virtual")
-            s += " (virtual" + (a.adapter.empty() ? std::string() : ": " + a.adapter) + ", no sirve)";
+            s += " (virtual" + (a.adapter.empty() ? std::string() : ": " + a.adapter) + ", won't work)";
         else
             s += " (" + a.kind + ")";
         out.push_back(s);

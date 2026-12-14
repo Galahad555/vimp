@@ -30,6 +30,7 @@ jobs:
           Copy-Item build/client/Release/vimp-client.asi "$out/plugins/"
           Copy-Item build/Release/vimp-server.exe "$out/"
           Copy-Item build/Release/vimp-bot.exe "$out/"
+          Copy-Item packaging/README.txt "$out/"
           Copy-Item packaging/LEEME.txt "$out/"
           Copy-Item LICENSE "$out/LICENSE.txt"
           Copy-Item packaging/*.cmd "$out/"

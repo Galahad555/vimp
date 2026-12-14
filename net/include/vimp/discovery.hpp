@@ -67,7 +67,7 @@ struct LocalAddress {
     std::string kind;      // "LAN", "Radmin VPN", "Hamachi", "ZeroTier", "virtual" (not useful to friends)
 };
 std::vector<LocalAddress> local_addresses();
-// "192.168.100.4 (tu red, Wi-Fi)", "26.1.2.3 (Radmin VPN)", virtual ones last and marked;
+// "192.168.100.4 (your network, Wi-Fi)", "26.1.2.3 (Radmin VPN)", virtual ones last and marked;
 // ":port" only when it is not the default port.
 std::vector<std::string> describe_addresses(uint16_t port);
 // Pure classification (unit-tested): from the adapter's name / description and the IP.

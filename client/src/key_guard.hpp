@@ -16,7 +16,7 @@ namespace vimp {
 
 class KeyGuard {
 public:
-    // Returns a line for the log ("instalado", or why not).
+    // Returns a line for the log ("installed", or why not).
     std::string install();
     void uninstall();
     void set_active(bool active);

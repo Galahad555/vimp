@@ -18,12 +18,12 @@ void on_signal(int) { g_quit = true; }
 void print_usage()
 {
     std::puts(
-        "vimp-server [opciones]\n"
-        "  --port N       puerto UDP del juego (por defecto 7777)\n"
-        "  --name TEXTO   nombre del servidor\n"
-        "  --max N        jugadores maximos (1-32, por defecto 8)\n"
-        "  --no-lan       no responder a la busqueda LAN\n"
-        "  --help         esta ayuda");
+        "vimp-server [options]\n"
+        "  --port N       game UDP port (default 7777)\n"
+        "  --name TEXT    server name\n"
+        "  --max N        max players (1-32, default 8)\n"
+        "  --no-lan       don't answer LAN searches\n"
+        "  --help         this help");
 }
 
 void log_line(const std::string& s)
@@ -54,7 +54,7 @@ int main(int argc, char** argv)
             print_usage();
             return 0;
         } else {
-            std::printf("opcion desconocida: %s\n", a.c_str());
+            std::printf("unknown option: %s\n", a.c_str());
             print_usage();
             return 2;
         }
@@ -71,8 +71,8 @@ int main(int argc, char** argv)
         return 1;
     }
     for (const auto& ip : vimp::describe_addresses(cfg.port))
-        log_line("tus amigos pueden entrar con: " + ip);
-    log_line("Ctrl+C para cerrar");
+        log_line("your friends can join with: " + ip);
+    log_line("Ctrl+C to quit");
     while (!g_quit)
         server.step(10);
     server.stop();

@@ -11,7 +11,7 @@ namespace {
 constexpr uint32_t kPingBroadcastMs = 2000;
 constexpr uint32_t kWorldBroadcastMs = 5000;
 
-std::string slot_name(uint16_t id) { return "Jugador " + std::to_string(id); }
+std::string slot_name(uint16_t id) { return "Player " + std::to_string(id); }
 } // namespace
 
 Server::Server(ServerConfig cfg, LogFn log) : cfg_(std::move(cfg)), log_(std::move(log))
@@ -37,32 +37,32 @@ bool Server::start()
         return true;
     lib_ = std::make_unique<NetLibrary>();
     if (!lib_->ok()) {
-        error_ = "enet_initialize fallo";
+        error_ = "enet_initialize failed";
         return false;
     }
     ENetAddress addr{};
     addr.host = ENET_HOST_ANY;
     if (!cfg_.bind_address.empty() && enet_address_set_host(&addr, cfg_.bind_address.c_str()) != 0) {
-        error_ = "direccion invalida: " + cfg_.bind_address;
+        error_ = "invalid address: " + cfg_.bind_address;
         return false;
     }
     addr.port = cfg_.port;
     host_ = enet_host_create(&addr, cfg_.max_players + 2, kChannelCount, 0, 0);
     if (!host_) {
-        error_ = "no se pudo abrir el puerto UDP " + std::to_string(cfg_.port) +
-                 " (¿ya hay otro servidor abierto?)";
+        error_ = "could not open UDP port " + std::to_string(cfg_.port) +
+                 " (is another server already running?)";
         lib_.reset();
         return false;
     }
-    log("servidor '" + cfg_.name + "' escuchando en UDP " + std::to_string(cfg_.port) +
-        " (max " + std::to_string(cfg_.max_players) + " jugadores, protocolo v" +
+    log("server '" + cfg_.name + "' listening on UDP " + std::to_string(cfg_.port) +
+        " (max " + std::to_string(cfg_.max_players) + " players, protocol v" +
         std::to_string(kProtocolVersion) + ")");
     if (cfg_.lan_discovery) {
         if (discovery_.open(cfg_.discovery_port))
-            log("busqueda LAN activa (UDP " + std::to_string(cfg_.discovery_port) + ")");
+            log("LAN discovery on (UDP " + std::to_string(cfg_.discovery_port) + ")");
         else
-            log("aviso: no se pudo abrir la busqueda LAN en UDP " + std::to_string(cfg_.discovery_port) +
-                "; los jugadores pueden entrar igual escribiendo la IP");
+            log("warning: could not open LAN discovery on UDP " + std::to_string(cfg_.discovery_port) +
+                "; players can still join by typing the IP");
     }
     return true;
 }
@@ -85,7 +85,7 @@ void Server::stop()
         vehicles_.clear();
     }
     lib_.reset();
-    log("servidor detenido");
+    log("server stopped");
 }
 
 bool Server::start_async()
@@ -206,7 +206,7 @@ void Server::on_connect(ENetPeer* peer)
         }
     }
     if (id == kNoPlayer) {
-        send_to(peer, Reject{"servidor lleno"});
+        send_to(peer, Reject{"server full"});
         enet_host_flush(host_);
         enet_peer_disconnect_later(peer, 0);
         return;
@@ -223,7 +223,7 @@ void Server::on_connect(ENetPeer* peer)
     }
     char ip[64] = {};
     enet_address_get_host_ip(&peer->address, ip, sizeof(ip));
-    log("conexion entrante de " + std::string(ip) + " (id " + std::to_string(id) + ")");
+    log("incoming connection from " + std::string(ip) + " (id " + std::to_string(id) + ")");
 }
 
 void Server::on_disconnect(ENetPeer* peer)
@@ -241,9 +241,9 @@ void Server::on_disconnect(ENetPeer* peer)
     }
     if (!was_joined)
         return;
-    log(name + " salio (id " + std::to_string(id) + ")");
+    log(name + " left (id " + std::to_string(id) + ")");
     broadcast(PlayerLeave{id});
-    broadcast(Chat{kNoPlayer, name + " salio de la partida"});
+    broadcast(Chat{kNoPlayer, name + " left the game"});
     drop_player_vehicles(id);
 }
 
@@ -289,9 +289,9 @@ void Server::handle_hello(PlayerSlot& from, const Hello& m)
     if (from.joined)
         return;
     if (m.protocol != kProtocolVersion) {
-        send_to(from.peer, Reject{"version de protocolo distinta (servidor v" +
-                                  std::to_string(kProtocolVersion) + ", cliente v" +
-                                  std::to_string(m.protocol) + "). Actualicen los dos a la misma version de vimp."});
+        send_to(from.peer, Reject{"different protocol version (server v" +
+                                  std::to_string(kProtocolVersion) + ", client v" +
+                                  std::to_string(m.protocol) + "). Update both to the same vimp version."});
         enet_host_flush(host_);
         enet_peer_disconnect_later(from.peer, 0);
         return;
@@ -335,8 +335,8 @@ void Server::handle_hello(PlayerSlot& from, const Hello& m)
         send_to(from.peer, *world_);
 
     broadcast(PlayerJoin{from.id, name}, from.id);
-    broadcast(Chat{kNoPlayer, name + " se unio a la partida"});
-    log(name + " entro (id " + std::to_string(from.id) + ", mod " + m.mod_version + ")");
+    broadcast(Chat{kNoPlayer, name + " joined the game"});
+    log(name + " joined (id " + std::to_string(from.id) + ", mod " + m.mod_version + ")");
 }
 
 void Server::handle_player_state(PlayerSlot& from, PlayerState m)
@@ -405,7 +405,7 @@ void Server::handle_vehicle_claim(PlayerSlot& from, const VehicleClaim& m)
             vehicles_[id] = v;
         }
         broadcast(VehicleSpawn{id, from.id, m.local_key, m.model, m.pos, m.rot});
-        log(from.name + " registro el vehiculo " + std::to_string(id));
+        log(from.name + " registered vehicle " + std::to_string(id));
         return;
     }
 
@@ -526,7 +526,7 @@ void Server::handle_chat(PlayerSlot& from, const Chat& m)
         for (const auto& [id, p] : players_)
             if (p.joined)
                 list += (list.empty() ? "" : ", ") + p.name;
-        send_to(from.peer, Chat{kNoPlayer, "Conectados: " + list});
+        send_to(from.peer, Chat{kNoPlayer, "Online: " + list});
         return;
     }
     log("[chat] " + from.name + ": " + text);

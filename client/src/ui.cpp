@@ -1,5 +1,7 @@
 #include "ui.hpp"
 
+#include "vimp/i18n.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -127,7 +129,7 @@ std::vector<Ui::RowDef> Ui::rows(const Session& session, const UiModel& model) c
     std::vector<RowDef> r;
     const bool online = session.state() != SessionState::Offline;
     if (!online) {
-        r.push_back({Row::Search, model.searching ? "Buscando partidas en la LAN..." : "Buscar partidas en la LAN"});
+        r.push_back({Row::Search, model.searching ? trs("Searching for LAN games...", "Buscando partidas en la LAN...") : trs("Find LAN games", "Buscar partidas en la LAN")});
         for (std::size_t i = 0; i < model.lan_results.size(); ++i) {
             const auto& s = model.lan_results[i];
             r.push_back({Row::LanResult,
@@ -136,23 +138,25 @@ std::vector<Ui::RowDef> Ui::rows(const Session& session, const UiModel& model) c
                          i});
         }
         if (model.lan_searched && !model.searching && model.lan_results.empty())
-            r.push_back({Row::LanResult, "   (no se encontro ninguna partida)", static_cast<std::size_t>(-1)});
-        r.push_back({Row::Host, model.hosting ? "Hosteando: entrar a mi partida" : "Hostear partida (LAN)"});
-        const std::string ip = editing_ == Field::Ip ? to_utf8(edit_) + "_" : (cfg_.last_host.empty() ? "(escribi la IP)" : cfg_.last_host);
-        r.push_back({Row::Join, "Unirse por IP: " + ip});
+            r.push_back({Row::LanResult, trs("   (no games found)", "   (no se encontro ninguna partida)"), static_cast<std::size_t>(-1)});
+        r.push_back({Row::Host, model.hosting ? trs("Hosting: join my game", "Hosteando: entrar a mi partida") : trs("Host a game (LAN)", "Hostear partida (LAN)")});
+        const std::string ip = editing_ == Field::Ip ? to_utf8(edit_) + "_" : (cfg_.last_host.empty() ? trs("(type the IP)", "(escribi la IP)") : cfg_.last_host);
+        r.push_back({Row::Join, trs("Join by IP: ", "Unirse por IP: ") + ip});
         const std::string nm = editing_ == Field::Name ? to_utf8(edit_) + "_" : cfg_.name;
-        r.push_back({Row::Name, "Nombre: " + nm});
+        r.push_back({Row::Name, trs("Name: ", "Nombre: ") + nm});
     } else {
-        r.push_back({Row::Disconnect, model.hosting ? "Cerrar mi partida" : "Desconectarme"});
+        r.push_back({Row::Disconnect, model.hosting ? trs("Close my game", "Cerrar mi partida") : trs("Disconnect", "Desconectarme")});
     }
     const auto key_label = [&](Capture c, const Hotkey& k) {
-        return capture_ == c ? std::string("(apreta la tecla nueva, Esc cancela)") : k.to_string();
+        return capture_ == c ? trs("(press the new key, Esc cancels)", "(apreta la tecla nueva, Esc cancela)") : k.to_string();
     };
-    r.push_back({Row::MenuKey, "Tecla del menu: " + key_label(Capture::Menu, cfg_.menu_key)});
-    r.push_back({Row::ChatKey, "Tecla del chat: " + key_label(Capture::Chat, cfg_.chat_key)});
-    r.push_back({Row::Status, std::string("Texto de estado arriba siempre: ") + (cfg_.show_status ? "SI" : "NO")});
-    r.push_back({Row::Blips, std::string("Jugadores en el mapa: ") + (cfg_.map_blips ? "SI" : "NO")});
-    r.push_back({Row::Debug, std::string("Datos del jugador en pantalla: ") + (cfg_.debug_overlay ? "SI" : "NO")});
+    const auto yes_no = [](bool on) { return on ? trs("ON", "SI") : trs("OFF", "NO"); };
+    r.push_back({Row::Language, trs("Language: ", "Idioma: ") + lang_name(ui_lang())});
+    r.push_back({Row::MenuKey, trs("Menu key: ", "Tecla del menu: ") + key_label(Capture::Menu, cfg_.menu_key)});
+    r.push_back({Row::ChatKey, trs("Chat key: ", "Tecla del chat: ") + key_label(Capture::Chat, cfg_.chat_key)});
+    r.push_back({Row::Status, trs("Status text always on top: ", "Texto de estado arriba siempre: ") + yes_no(cfg_.show_status)});
+    r.push_back({Row::Blips, trs("Players on the map: ", "Jugadores en el mapa: ") + yes_no(cfg_.map_blips)});
+    r.push_back({Row::Debug, trs("Player data on screen: ", "Datos del jugador en pantalla: ") + yes_no(cfg_.debug_overlay)});
     return r;
 }
 
@@ -188,6 +192,14 @@ void Ui::activate(const RowDef& row, Session& session, const UiModel& model, UiA
             actions.stop_hosting();
         else if (actions.disconnect)
             actions.disconnect();
+        break;
+    case Row::Language:
+        cfg_.language = ui_lang() == Lang::En ? "es" : "en";
+        set_ui_lang(parse_lang(cfg_.language));
+        if (actions.apply_config)
+            actions.apply_config();
+        if (actions.save_config)
+            actions.save_config();
         break;
     case Row::MenuKey:
         capture_ = Capture::Menu;
@@ -237,19 +249,19 @@ void Ui::handle_key(const KeyEvent& ev, Session& session, const UiModel& model, 
             return;
         }
         if (ev.vk == kVkEnter || ev.vk == kVkUp || ev.vk == kVkDown || ev.vk == kVkBack) {
-            notify("Esa tecla se usa para moverse en el menu, elegi otra", now_);
+            notify(tr("That key moves around the menu, pick another one", "Esa tecla se usa para moverse en el menu, elegi otra"), now_);
             return;
         }
         Hotkey k{ev.vk, ev.ctrl, ev.shift, ev.alt};
         Hotkey& target = capture_ == Capture::Menu ? cfg_.menu_key : cfg_.chat_key;
         const Hotkey& other = capture_ == Capture::Menu ? cfg_.chat_key : cfg_.menu_key;
         if (k == other) {
-            notify(k.to_string() + " ya se usa para otra cosa", now_);
+            notify(k.to_string() + tr(" is already used for something else", " ya se usa para otra cosa"), now_);
             return;
         }
         target = k;
         capture_ = Capture::None;
-        notify("Listo: " + k.to_string(), now_);
+        notify(trs("Done: ", "Listo: ") + k.to_string(), now_);
         if (actions.save_config)
             actions.save_config();
         return;
@@ -366,7 +378,7 @@ void Ui::build(const Session& session, const UiModel& model, double now)
         std::string status;
         switch (session.state()) {
         case SessionState::Offline:
-            status = "vimp " + model.version + " - " + cfg_.menu_key.to_string() + ": jugar online";
+            status = "vimp " + model.version + " - " + cfg_.menu_key.to_string() + tr(": play online", ": jugar online");
             if (!session.last_error().empty())
                 status += "  (" + session.last_error() + ")";
             break;
@@ -376,8 +388,8 @@ void Ui::build(const Session& session, const UiModel& model, double now)
             break;
         case SessionState::Online:
             status = "vimp - " + session.server_name() + " - " + std::to_string(session.players().size()) +
-                     " jugadores - ping " + std::to_string(session.rtt_ms()) + " ms - " + cfg_.chat_key.to_string() +
-                     ": chat, " + cfg_.menu_key.to_string() + ": menu";
+                     tr(" players - ping ", " jugadores - ping ") + std::to_string(session.rtt_ms()) + " ms - " +
+                     cfg_.chat_key.to_string() + ": chat, " + cfg_.menu_key.to_string() + ": menu";
             break;
         }
         if (model.hosting)
@@ -393,33 +405,33 @@ void Ui::build(const Session& session, const UiModel& model, double now)
         y += 6;
         const auto& lp = model.local;
         if (!model.natives_live) {
-            text(out, 20, y, "natives: NO disponibles (VISE sin juego?)", 0.8f * s, 1, 0.5f, 0.4f);
+            text(out, 20, y, tr("natives: NOT available (VISE without the game?)", "natives: NO disponibles (VISE sin juego?)"), 0.8f * s, 1, 0.5f, 0.4f);
         } else if (!lp.valid) {
-            text(out, 20, y, "esperando al jugador...", 0.8f * s);
+            text(out, 20, y, tr("waiting for the player...", "esperando al jugador..."), 0.8f * s);
         } else {
             text(out, 20, y, fmt("pos  %.2f  %.2f  %.2f", lp.pos.x, lp.pos.y, lp.pos.z), 0.8f * s);
             y += 22 * s;
             text(out, 20, y,
-                 fmt("rumbo %.1f grados   vel %.2f m/s   vida %.0f", lp.heading * 57.29578f, length(lp.vel),
+                 fmt(tr("heading %.1f deg   speed %.2f m/s   health %.0f", "rumbo %.1f grados   vel %.2f m/s   vida %.0f"), lp.heading * 57.29578f, length(lp.vel),
                      lp.health),
                  0.8f * s);
             y += 22 * s;
             char buf[160];
             if (lp.vehicle.valid())
-                std::snprintf(buf, sizeof(buf), "vehiculo: si, asiento %d, modelo 0x%016llX", lp.seat,
+                std::snprintf(buf, sizeof(buf), tr("vehicle: yes, seat %d, model 0x%016llX", "vehiculo: si, asiento %d, modelo 0x%016llX"), lp.seat,
                               static_cast<unsigned long long>(lp.vehicle_model));
             else
-                std::snprintf(buf, sizeof(buf), "vehiculo: no%s", (lp.flags & kPfEnteringVehicle) ? " (subiendo)" : "");
+                std::snprintf(buf, sizeof(buf), tr("vehicle: no%s", "vehiculo: no%s"), (lp.flags & kPfEnteringVehicle) ? tr(" (getting in)", " (subiendo)") : "");
             text(out, 20, y, buf, 0.8f * s);
             y += 22 * s;
-            std::snprintf(buf, sizeof(buf), "modelo 0x%016llX  flags %02X", static_cast<unsigned long long>(lp.model),
+            std::snprintf(buf, sizeof(buf), tr("model 0x%016llX  flags %02X", "modelo 0x%016llX  flags %02X"), static_cast<unsigned long long>(lp.model),
                           lp.flags);
             text(out, 20, y, buf, 0.8f * s);
             y += 22 * s;
             text(out, 20, y,
-                 std::string("crear peds: ") + (model.can_create_peds ? "si" : "NO") +
-                     "   crear autos: " + (model.can_create_vehicles ? "si" : "NO") +
-                     "   teclado: " + (model.has_keyboard ? "si" : "sondeo"),
+                 trs("create peds: ", "crear peds: ") + (model.can_create_peds ? tr("yes", "si") : "NO") +
+                     tr("   create cars: ", "   crear autos: ") + (model.can_create_vehicles ? tr("yes", "si") : "NO") +
+                     tr("   keyboard: ", "   teclado: ") + (model.has_keyboard ? tr("yes", "si") : tr("polling", "sondeo")),
                  0.8f * s, 0.8f, 0.9f, 1.f);
         }
     }
@@ -454,7 +466,7 @@ void Ui::build(const Session& session, const UiModel& model, double now)
             y += 24 * s;
         }
         if (chat_open_)
-            text(out, 20, y + 4, "Decir: " + to_utf8(edit_) + "_", 0.9f * s, 0.6f, 1.f, 0.6f);
+            text(out, 20, y + 4, trs("Say: ", "Decir: ") + to_utf8(edit_) + "_", 0.9f * s, 0.6f, 1.f, 0.6f);
     }
 
     // Notice in the middle top.
@@ -473,15 +485,15 @@ void Ui::build(const Session& session, const UiModel& model, double now)
         const float y0 = 540 - h / 2;
         rect(out, x0, y0, w, h, 0.03f, 0.05f, 0.09f, 0.9f);
         rect(out, x0, y0, w, 46 * s, 0.85f, 0.25f, 0.55f, 0.95f);
-        text(out, x0 + 16, y0 + 10 * s, "vimp - multijugador", 1.1f * s);
+        text(out, x0 + 16, y0 + 10 * s, tr("vimp - multiplayer", "vimp - multijugador"), 1.1f * s);
         float y = y0 + 58 * s;
         text(out, x0 + 16, y, session.status_text(), 0.8f * s, 0.8f, 0.85f, 0.9f);
         y += 28 * s;
         if (model.hosting && !model.my_ips.empty()) {
             std::string ips;
             for (const auto& ip : model.my_ips)
-                ips += (ips.empty() ? "" : "   ") + ip;
-            text(out, x0 + 16, y, "Tus amigos entran con: " + ips, 0.8f * s, 0.7f, 1.f, 0.7f);
+                ips += (ips.empty() ? "" : "   ") + localize(ip);
+            text(out, x0 + 16, y, trs("Your friends join with: ", "Tus amigos entran con: ") + ips, 0.8f * s, 0.7f, 1.f, 0.7f);
         } else if (!model.hosting_error.empty()) {
             text(out, x0 + 16, y, model.hosting_error, 0.8f * s, 1.f, 0.5f, 0.4f);
         }
@@ -499,13 +511,13 @@ void Ui::build(const Session& session, const UiModel& model, double now)
             std::string ps;
             for (const auto& p : session.players())
                 ps += (ps.empty() ? "" : "   ") + p.name + " (" + std::to_string(p.ping_ms) + " ms)";
-            text(out, x0 + 16, y, "Jugadores: " + ps, 0.8f * s, 0.85f, 0.85f, 0.85f);
+            text(out, x0 + 16, y, trs("Players: ", "Jugadores: ") + ps, 0.8f * s, 0.85f, 0.85f, 0.85f);
             y += 26 * s;
         }
         text(out, x0 + 16, y,
-             editing_ != Field::None ? std::string("Escribi y Enter para confirmar, Esc para cancelar")
-                                     : "Flechas para elegir, Enter para aceptar, " + cfg_.menu_key.to_string() +
-                                           " o Esc para cerrar",
+             editing_ != Field::None ? trs("Type, then Enter to confirm, Esc to cancel", "Escribi y Enter para confirmar, Esc para cancelar")
+                                     : trs("Arrows to pick, Enter to accept, ", "Flechas para elegir, Enter para aceptar, ") +
+                                           cfg_.menu_key.to_string() + tr(" or Esc to close", " o Esc para cerrar"),
              0.75f * s, 0.7f, 0.7f, 0.7f);
     }
 

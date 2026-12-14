@@ -7,6 +7,7 @@
 #include "vimp/net.hpp"
 #include "vimp/proto.hpp"
 #include "vimp/server.hpp"
+#include "vimp/i18n.hpp"
 #include "vimp/session.hpp"
 
 #include <chrono>
@@ -25,7 +26,7 @@ static int g_failures = 0;
 #define CHECK(cond)                                                                    \
     do {                                                                               \
         if (!(cond)) {                                                                 \
-            std::printf("  FALLO %s:%d: %s\n", __FILE__, __LINE__, #cond);             \
+            std::printf("  FAILED %s:%d: %s\n", __FILE__, __LINE__, #cond);             \
             ++g_failures;                                                              \
         }                                                                              \
     } while (0)
@@ -33,7 +34,7 @@ static int g_failures = 0;
 #define CHECK_MSG(cond, ...)                                                           \
     do {                                                                               \
         if (!(cond)) {                                                                 \
-            std::printf("  FALLO %s:%d: %s -- ", __FILE__, __LINE__, #cond);           \
+            std::printf("  FAILED %s:%d: %s -- ", __FILE__, __LINE__, #cond);           \
             std::printf(__VA_ARGS__);                                                  \
             std::printf("\n");                                                         \
             ++g_failures;                                                              \
@@ -76,7 +77,7 @@ static void test_proto()
 
     // Every message type survives a round trip.
     std::vector<Message> all = {
-        Hello{1, "Guille", "0.1.0"}, Welcome{3, 20, "Servidor"}, Reject{"lleno"}, PlayerJoin{2, "Amigo"},
+        Hello{1, "Player", "0.1.0"}, Welcome{3, 20, "Server"}, Reject{"full"}, PlayerJoin{2, "Friend"},
         PlayerLeave{2}, ps, VehicleClaim{0, 9, 0xBF0A70C52349C98FULL, {1, 2, 3}, {0, 0, 1}, 0},
         VehicleSpawn{5, 1, 9, 0xBF0A70C52349C98FULL, {1, 2, 3}, {0, 0, 1}},
         VehicleState{5, 99, {1, 2, 3}, {0.1f, 0.2f, 0.3f}, {10, 0, 0}, {0, 0, 0.5f}, 0.3f, 1, 90},
@@ -105,7 +106,7 @@ static void test_proto()
     CHECK(!decode(junk, sizeof(junk)).has_value());
 
     // Long names are cut, control characters stripped.
-    CHECK(sanitize_text("  hola\x01 mundo  ", 50) == "hola mundo");
+    CHECK(sanitize_text("  hello\x01 world  ", 50) == "hello world");
     Hello h{1, std::string(100, 'x'), "v"};
     auto hd = decode(encode(h));
     CHECK(hd && std::get<Hello>(*hd).name.size() == kMaxNameLen);
@@ -155,26 +156,26 @@ static void test_discovery(uint16_t port)
     CHECK(classify_address("192.168.56.1", "Ethernet 2 | VirtualBox Host-Only Ethernet Adapter") == "virtual");
     CHECK(classify_address("172.24.160.1", "vEthernet (WSL) | Hyper-V Virtual Ethernet Adapter") == "virtual");
     CHECK(classify_address("192.168.100.4", "Wi-Fi | Intel(R) Wi-Fi 6 AX201") == "LAN");
-    LanServerInfo info{"", 7777, "Mi server", 2, 8, kProtocolVersion};
+    LanServerInfo info{"", 7777, "My server", 2, 8, kProtocolVersion};
     auto enc = encode_discovery_reply(info);
     LanServerInfo back;
     CHECK(decode_discovery_reply(enc.data(), enc.size(), back));
-    CHECK(back.name == "Mi server" && back.port == 7777 && back.players == 2 && back.max_players == 8);
+    CHECK(back.name == "My server" && back.port == 7777 && back.players == 2 && back.max_players == 8);
     auto q = encode_discovery_query();
     CHECK(is_discovery_query(q.data(), q.size()));
 
     ServerConfig cfg;
     cfg.port = port;
     cfg.discovery_port = static_cast<uint16_t>(port + 1);
-    cfg.name = "Servidor de prueba";
+    cfg.name = "Test server";
     Server server(cfg);
     CHECK(server.start_async());
     auto found = discover_lan_servers(800, cfg.discovery_port);
     bool ok = false;
     for (const auto& f : found)
-        if (f.port == port && f.name == "Servidor de prueba")
+        if (f.port == port && f.name == "Test server")
             ok = true;
-    CHECK_MSG(ok, "encontrados %zu", found.size());
+    CHECK_MSG(ok, "found %zu", found.size());
     std::printf("  broadcast: ");
     for (const auto& b : local_broadcast_addresses())
         std::printf("%s ", b.c_str());
@@ -201,7 +202,7 @@ static void test_reject(uint16_t port)
                 reason = ev.reason;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    CHECK_MSG(reason.find("version") != std::string::npos, "motivo: %s", reason.c_str());
+    CHECK_MSG(reason.find("version") != std::string::npos, "reason: %s", reason.c_str());
 
     // Full server.
     NetClient one, two;
@@ -222,7 +223,7 @@ static void test_reject(uint16_t port)
                 reason = ev.reason;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    CHECK_MSG(reason.find("lleno") != std::string::npos, "motivo: %s", reason.c_str());
+    CHECK_MSG(reason.find("full") != std::string::npos, "reason: %s", reason.c_str());
     one.disconnect();
     server.stop_async();
     server.stop();
@@ -273,15 +274,15 @@ static void test_session(uint16_t port, bool verbose)
     ServerConfig scfg;
     scfg.port = port;
     scfg.lan_discovery = false;
-    scfg.name = "Prueba";
+    scfg.name = "Test";
     Server server(scfg, verbose ? LogFn([](const std::string& s) { std::printf("  [server] %s\n", s.c_str()); })
                                 : LogFn{});
     CHECK(server.start_async());
 
     SessionConfig ca;
-    ca.name = "Ana";
+    ca.name = "Ann";
     SessionConfig cb;
-    cb.name = "Beto";
+    cb.name = "Bob";
     ca.copy_models = cb.copy_models = {ca.remote_ped_model};
     Rig rig(ca, cb);
     rig.ga.verbose = rig.gb.verbose = verbose;
@@ -294,11 +295,11 @@ static void test_session(uint16_t port, bool verbose)
     CHECK(rig.wait(3000, [&] {
         return rig.b.state() == SessionState::Online && rig.a.players().size() == 2 && rig.b.players().size() == 2;
     }));
-    std::printf("  conectados: A id %u, B id %u\n", rig.a.my_id(), rig.b.my_id());
+    std::printf("  connected: A id %u, B id %u\n", rig.a.my_id(), rig.b.my_id());
 
     // --- B joined A's game: it appears next to A (the host), A stays put.
     CHECK(rig.wait(3000, [&] { return length(rig.gb.me().pos - rig.ga.me().pos) < 3.f; }));
-    CHECK_MSG(length(rig.ga.me().pos - Vec3f{0, 0, 10}) < 0.01f, "A se movio");
+    CHECK_MSG(length(rig.ga.me().pos - Vec3f{0, 0, 10}) < 0.01f, "A moved");
 
     // --- A walks east at 5 m/s; B must create a ped for A and follow it.
     auto walk = [&](float dt) {
@@ -315,7 +316,7 @@ static void test_session(uint16_t port, bool verbose)
         if (!peds.empty()) {
             const auto& remote = rig.gb.ents[peds[0]];
             const float err = length(remote.pos - rig.ga.me().pos);
-            std::printf("  a pie: A en x=%.2f, copia de A en B en x=%.2f (error %.2f m)\n", rig.ga.me().pos.x,
+            std::printf("  on foot: A at x=%.2f, copy of A on B at x=%.2f (error %.2f m)\n", rig.ga.me().pos.x,
                         remote.pos.x, err);
             CHECK_MSG(err < 3.0f, "error %.2f m", err);
             CHECK(remote.remote_setup);
@@ -329,7 +330,7 @@ static void test_session(uint16_t port, bool verbose)
         auto peds = rig.gb.peds_with_model(placeholder);
         if (!peds.empty()) {
             const float err = length(rig.gb.ents[peds[0]].pos - rig.ga.me().pos);
-            CHECK_MSG(err < 0.8f, "error parado %.2f m", err);
+            CHECK_MSG(err < 0.8f, "error standing %.2f m", err);
         }
     }
 
@@ -352,7 +353,7 @@ static void test_session(uint16_t port, bool verbose)
         if (!cars.empty()) {
             replica_id = cars[0];
             const float err = length(rig.gb.ents[replica_id].pos - rig.ga.ents[car_id].pos);
-            std::printf("  auto: original y=%.1f, copia y=%.1f (error %.2f m)\n", rig.ga.ents[car_id].pos.y,
+            std::printf("  car: original y=%.1f, copy y=%.1f (error %.2f m)\n", rig.ga.ents[car_id].pos.y,
                         rig.gb.ents[replica_id].pos.y, err);
             CHECK_MSG(err < 4.0f, "error %.2f m", err);
         }
@@ -378,7 +379,7 @@ static void test_session(uint16_t port, bool verbose)
         replica_id = moved;
         rig.run(8000);
         const auto cars = rig.gb.vehicles_with_model(car_model);
-        CHECK_MSG(cars.size() == 1, "copias del auto en B: %zu", cars.size());
+        CHECK_MSG(cars.size() == 1, "copies of the car on B: %zu", cars.size());
         if (cars.size() == 1)
             replica_id = cars[0];
     }
@@ -402,22 +403,22 @@ static void test_session(uint16_t port, bool verbose)
     rig.run(2000, drive_b);
     if (rig.gb.ents.count(replica_id) && rig.ga.ents.count(car_id)) {
         const float err = length(rig.gb.ents[replica_id].pos - rig.ga.ents[car_id].pos);
-        std::printf("  cambio de conductor: el auto de A sigue a B (error %.2f m)\n", err);
+        std::printf("  driver change: A's car follows B (error %.2f m)\n", err);
         CHECK_MSG(err < 4.0f, "error %.2f m", err);
     }
 
     // --- World: A (first player = authority) sets 18:30 and other weather.
     rig.ga.world = WorldState{18, 30, 0x2222, 0x2222, 0.f};
     CHECK(rig.wait(7000, [&] { return rig.gb.world.hour == 18 && rig.gb.world.weather_next == 0x2222; }));
-    std::printf("  mundo: B quedo en %02d:%02d\n", rig.gb.world.hour, rig.gb.world.minute);
+    std::printf("  world: B ended at %02d:%02d\n", rig.gb.world.hour, rig.gb.world.minute);
     // B's own clock must not overwrite A's.
     CHECK(rig.ga.world.hour == 18);
 
     // --- Chat
-    rig.a.send_chat("hola Beto");
+    rig.a.send_chat("hi Bob");
     CHECK(rig.wait(2000, [&] {
         for (const auto& c : rig.b.chat())
-            if (c.text == "hola Beto" && c.from == "Ana")
+            if (c.text == "hi Bob" && c.from == "Ann")
                 return true;
         return false;
     }));
@@ -438,7 +439,7 @@ static void test_session(uint16_t port, bool verbose)
             return false;
         };
         CHECK(rig.wait(9000, copy_dressed));
-        std::printf("  ropa: la copia de A en B quedo con %zu piezas\n", look.size());
+        std::printf("  outfit: the copy of A on B wears %zu items\n", look.size());
         // B's own look is read and sent too, but B has none set: nothing to dress.
         CHECK(rig.ga.jobs.empty());
     }
@@ -446,13 +447,13 @@ static void test_session(uint16_t port, bool verbose)
     // --- Bodies (Modmee): A's body reaches B and goes on the model of A's copy.
     rig.ga.body = std::string("size 1.1000\nskin 20\nctl 0000abcd 0.5000\n");
     CHECK(rig.wait(8000, [&] { return rig.gb.model_bodies.count(placeholder) && rig.gb.model_bodies[placeholder] == *rig.ga.body; }));
-    std::printf("  cuerpo: B puso el cuerpo de A en el modelo de su copia\n");
+    std::printf("  body: B put A's body on its copy's model\n");
 
     // --- Map dots: each sees the other as one blip near the other's position.
     CHECK(rig.ga.blips.size() == 1 && rig.gb.blips.size() == 1);
     if (rig.gb.blips.size() == 1) {
         const float err = length(rig.gb.blips.begin()->second - rig.ga.me().pos);
-        std::printf("  punto en el mapa de B: a %.2f m de A\n", err);
+        std::printf("  map blip on B: %.2f m from A\n", err);
         CHECK_MSG(err < 5.0f, "error %.2f m", err);
     }
 
@@ -475,7 +476,7 @@ static void test_session(uint16_t port, bool verbose)
     Server server2(scfg);
     CHECK(server2.start_async());
     CHECK(rig.wait(20000, [&] { return rig.b.state() == SessionState::Online; }));
-    std::printf("  reconexion: %s\n", rig.b.status_text().c_str());
+    std::printf("  reconnect: %s\n", rig.b.status_text().c_str());
     rig.b.disconnect(&rig.gb);
     server2.stop_async();
     server2.stop();
@@ -493,13 +494,24 @@ int main(int argc, char** argv)
         std::printf("[%s]\n", name);
         const int before = g_failures;
         fn();
-        std::printf("  %s\n", g_failures == before ? "OK" : "FALLO");
+        std::printf("  %s\n", g_failures == before ? "OK" : "FAILED");
     };
+    run("i18n", [] {
+        CHECK(std::string(tr("Players", "Jugadores")) == "Players");
+        CHECK(localize("rejected: server full") == "rejected: server full");
+        set_ui_lang(Lang::Es);
+        CHECK(std::string(tr("Players", "Jugadores")) == "Jugadores");
+        CHECK(localize("rejected: server full") == "rechazado: servidor lleno");
+        CHECK(localize("Bob joined the game") == "Bob se unio a la partida");
+        CHECK(localize("10.0.0.2 (your network, Wi-Fi)") == "10.0.0.2 (tu red, Wi-Fi)");
+        CHECK(localize("disconnected") == "desconectado");
+        set_ui_lang(Lang::En);
+    });
     run("proto", test_proto);
     run("interp", test_interp);
     run("discovery", [&] { test_discovery(port); });
     run("reject", [&] { test_reject(static_cast<uint16_t>(port + 10)); });
     run("session", [&] { test_session(static_cast<uint16_t>(port + 20), verbose); });
-    std::printf(g_failures ? "%d fallos\n" : "todo OK\n", g_failures);
+    std::printf(g_failures ? "%d failures\n" : "all OK\n", g_failures);
     return g_failures ? 1 : 0;
 }

@@ -89,23 +89,23 @@ bool write_slot(void** slot, void* value)
 std::string KeyGuard::install()
 {
     if (g_slot)
-        return "ya instalado";
+        return "already installed";
     HMODULE exe = GetModuleHandleW(nullptr);
     if (!exe)
-        return "no encontre el ejecutable";
+        return "executable not found";
     void** slot = find_import_slot(exe, "user32.dll", "GetAsyncKeyState");
     if (!slot)
-        return "el ejecutable no importa GetAsyncKeyState (el juego puede seguir viendo las teclas)";
+        return "the executable does not import GetAsyncKeyState (the game may still see the keys)";
     // Chain to whatever is there now (the real function, or VISE Menu's own guard).
     g_original.store(reinterpret_cast<GetAsyncKeyStateFn>(*slot), std::memory_order_release);
     if (!write_slot(slot, reinterpret_cast<void*>(&hooked_get_async_key_state)))
-        return "no pude escribir la tabla de importaciones";
+        return "could not write the import table";
     g_slot = slot;
     // Someone may have chained on top of us; never let this module unload under them.
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                        reinterpret_cast<LPCWSTR>(&hooked_get_async_key_state), &self);
-    return "instalado";
+    return "installed";
 }
 
 void KeyGuard::uninstall()
@@ -131,7 +131,7 @@ bool KeyGuard::installed() const { return g_slot != nullptr; }
 #else
 
 namespace vimp {
-std::string KeyGuard::install() { return "solo en Windows"; }
+std::string KeyGuard::install() { return "Windows only"; }
 void KeyGuard::uninstall() {}
 void KeyGuard::set_active(bool) {}
 bool KeyGuard::installed() const { return false; }

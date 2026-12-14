@@ -80,7 +80,7 @@ public:
 
 private:
     enum class Field { None, Ip, Name, Chat };
-    enum class Row { Search, Host, Join, Name, Disconnect, MenuKey, ChatKey, Status, Blips, Debug, LanResult };
+    enum class Row { Search, Host, Join, Name, Disconnect, Language, MenuKey, ChatKey, Status, Blips, Debug, LanResult };
     enum class Capture { None, Menu, Chat };
     struct RowDef {
         Row kind;
