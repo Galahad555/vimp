@@ -1,5 +1,5 @@
 # Game-independent session logic (unit-tested with a fake game)
-add_library(vimp_client_core STATIC src/session.cpp)
+add_library(vimp_client_core STATIC src/session.cpp src/session_peds.cpp)
 target_include_directories(vimp_client_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(vimp_client_core PUBLIC vimp_net)
 target_compile_definitions(vimp_client_core PUBLIC VIMP_SESSION_VERSION="${VIMP_VERSION_STRING}")

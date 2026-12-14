@@ -52,6 +52,11 @@ public:
     std::vector<NearbyVehicle> nearby_vehicles(int max) override;
     void suppress_ambient_vehicles() override;
     void clear_ambient_vehicles() override;
+    std::vector<NearbyPed> nearby_peds(int max) override;
+    void suppress_ambient_peds() override;
+    void clear_ambient_peds() override;
+    void ped_ragdoll(EntityRef ped, int ms) override;
+    void ped_kill(EntityRef ped) override;
     void drive_vehicle(EntityRef vehicle, Vec3f pos, Vec3f rot, Vec3f vel, bool teleport) override;
     std::optional<WorldState> read_world() override;
     void apply_world(const WorldState& w, bool set_clock, bool set_weather) override;

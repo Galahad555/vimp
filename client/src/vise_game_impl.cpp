@@ -437,6 +437,68 @@ void ViseGame::clear_ambient_vehicles()
     vise::game::Population(inv_).clear_ambient_vehicle_population();
 }
 
+std::vector<NearbyPed> ViseGame::nearby_peds(int max)
+{
+    std::vector<NearbyPed> out;
+    const auto me = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    alignas(16) uint64_t arr[4] = {};
+    inv_.call<void>(N::PED::GET_PED_NEARBY_PEDS, me, &arr[0], int32_t{-1});
+    NativeHandle list[128];
+    const int n = read_entity_array(arr[0], list, 128);
+    for (int i = 0; i < n && static_cast<int>(out.size()) < max; ++i) {
+        const auto& h = list[i];
+        if (!h.valid() || !inv_.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, h))
+            continue;
+        NearbyPed p;
+        p.entity = R(h);
+        p.model = inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, h);
+        p.pos = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, true));
+        p.heading = inv_.call<float>(N::ENTITY::GET_ENTITY_HEADING, h);
+        if (!std::isfinite(p.heading))
+            p.heading = 0.f;
+        p.vel = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_VELOCITY, h, int32_t{-1}));
+        if (!finite(p.pos) || p.model == 0)
+            continue;
+        if (!finite(p.vel))
+            p.vel = {};
+        p.mission = inv_.call<bool>(N::ENTITY::IS_ENTITY_A_MISSION_ENTITY, h);
+        p.is_player = inv_.call<bool>(N::PED::IS_PED_A_PLAYER, h);
+        p.human = inv_.call<bool>(N::PED::IS_PED_HUMAN, h);
+        p.in_vehicle = inv_.call<bool>(N::PED::IS_PED_IN_ANY_VEHICLE, h, false);
+        const bool dead = inv_.call<bool>(N::PED::IS_PED_DEAD_OR_DYING, h, true);
+        const bool ragdoll = vise::game::Ragdoll(inv_).is_ragdoll(h);
+        p.flags = static_cast<uint8_t>((dead ? kPfDead : 0) | (ragdoll ? kPfRagdoll : 0));
+        const int32_t hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_HEALTH, h);
+        const int32_t max_hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_MAX_HEALTH, h);
+        p.health = dead ? 0 : static_cast<uint8_t>(max_hp > 0 ? std::clamp(hp * 100 / max_hp, 0, 100) : 100);
+        out.push_back(p);
+    }
+    return out;
+}
+
+void ViseGame::suppress_ambient_peds()
+{
+    vise::game::Population pop(inv_);
+    pop.set_ped_density_this_frame(0.f);
+}
+
+void ViseGame::clear_ambient_peds()
+{
+    vise::game::Population(inv_).clear_all_ped_population(true, true, true);
+}
+
+void ViseGame::ped_ragdoll(EntityRef ped, int ms)
+{
+    (void)vise::game::Ragdoll(inv_).request_script(H(ped), ms, ms + 500);
+}
+
+void ViseGame::ped_kill(EntityRef ped)
+{
+    const auto h = H(ped);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_INVINCIBLE, h, false);
+    vise::game::Entity(inv_, h).set_health(0);
+}
+
 VehicleRead ViseGame::read_vehicle(EntityRef e)
 {
     VehicleRead r;

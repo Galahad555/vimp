@@ -83,10 +83,16 @@ void Session::clear_world(IGame* game)
         }
         for (auto& [id, v] : vehicles_)
             despawn_vehicle(*game, v);
+        for (auto& [id, p] : world_peds_)
+            despawn_world_ped(*game, p);
     }
     remotes_.clear();
     vehicles_.clear();
     pending_claims_.clear();
+    world_peds_.clear();
+    pending_peds_.clear();
+    last_nearby_peds_.clear();
+    world_follower_ = false;
     name_tags_.clear();
     world_from_server_ = false;
     pending_world_.reset();
@@ -268,6 +274,7 @@ void Session::tick(IGame& game, double now)
     timed("read body", [&] { send_local_body(game, now); });
     timed("shared world", [&] { update_world_share(game, me, now); });
     timed("vehicles", [&] { update_vehicles(game, me, now); });
+    timed("people", [&] { update_world_ped_copies(game, me, now); });
     timed("players", [&] { update_remotes(game, me, now); });
     update_goto(game, me, now);
     timed("world", [&] { sync_world(game, now); });
@@ -350,12 +357,16 @@ void Session::update_world_share(IGame& game, const LocalPlayer& me, double now)
     if (world_follower_) {
         if (!was) {
             unshare_world_vehicles(me, true);
+            unshare_world_peds(me, true);
             game.clear_ambient_vehicles();
+            game.clear_ambient_peds();
             auto it = remotes_.find(leader);
             log(game, LogLevel::Info, "shared world: following " + (it != remotes_.end() ? it->second.name : "?") + "'s traffic");
         }
         game.suppress_ambient_vehicles();
+        game.suppress_ambient_peds();
         if (now >= world_next_cull_ms_) {
+            cull_own_peds(game, me);
             // What the game still made on its own (or had before) goes away.
             world_next_cull_ms_ = now + 1500.0;
             for (auto& nv : game.nearby_vehicles(64)) {
@@ -370,6 +381,7 @@ void Session::update_world_share(IGame& game, const LocalPlayer& me, double now)
     if (was)
         log(game, LogLevel::Info, "shared world: back to my own traffic");
 
+    share_world_peds(game, me, now, followers_near);
     if (!followers_near) {
         unshare_world_vehicles(me, true);
         return;
@@ -681,6 +693,9 @@ void Session::on_message(IGame& game, const Message& msg, double now)
             from = it != remotes_.end() ? it->second.name : "?";
         }
         add_chat(from, m->from == kNoPlayer ? localize(m->text) : m->text, now);
+    } else if (std::holds_alternative<PedSpawn>(msg) || std::holds_alternative<PedState>(msg) ||
+               std::holds_alternative<PedRemove>(msg)) {
+        on_ped_message(game, msg, now);
     } else if (auto* m = std::get_if<Reject>(&msg)) {
         last_error_ = m->reason;
         add_chat("", trs("The server refused the connection: ", "El servidor rechazo la conexion: ") + localize(m->reason), now);

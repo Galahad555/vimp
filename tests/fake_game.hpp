@@ -31,6 +31,8 @@ public:
         bool remote_setup = false;
         bool scripted = false;        // made by a script (mission entity), not traffic
         uint64_t driver_model = 0;    // traffic: who drives it
+        bool ragdoll = false;
+        bool dead = false;
         std::vector<uint64_t> outfit;
     };
 
@@ -251,6 +253,47 @@ public:
         return out;
     }
     void suppress_ambient_vehicles() override { ++suppressed_frames; }
+    int suppressed_ped_frames = 0;
+    std::vector<NearbyPed> nearby_peds(int max) override
+    {
+        std::vector<NearbyPed> out;
+        for (auto& [id, e] : ents) {
+            if (e.vehicle || id == player_id || length(e.pos - me().pos) > 150.f || static_cast<int>(out.size()) >= max)
+                continue;
+            NearbyPed n;
+            n.entity = ref(id);
+            n.model = e.model;
+            n.pos = e.pos;
+            n.heading = e.heading;
+            n.vel = e.vel;
+            n.mission = e.scripted || e.remote_setup;
+            n.in_vehicle = e.in_vehicle != 0;
+            n.flags = static_cast<uint8_t>((e.ragdoll ? kPfRagdoll : 0) | (e.dead ? kPfDead : 0));
+            n.health = e.dead ? 0 : 100;
+            out.push_back(n);
+        }
+        return out;
+    }
+    void suppress_ambient_peds() override { ++suppressed_ped_frames; }
+    void clear_ambient_peds() override
+    {
+        for (auto it = ents.begin(); it != ents.end();) {
+            if (!it->second.vehicle && it->first != player_id && !it->second.scripted && !it->second.remote_setup)
+                it = ents.erase(it);
+            else
+                ++it;
+        }
+    }
+    void ped_ragdoll(EntityRef p, int) override
+    {
+        if (auto* e = get(p))
+            e->ragdoll = true;
+    }
+    void ped_kill(EntityRef p) override
+    {
+        if (auto* e = get(p))
+            e->dead = true;
+    }
     void clear_ambient_vehicles() override
     {
         ++ambient_clears;

@@ -245,6 +245,7 @@ void Server::on_disconnect(ENetPeer* peer)
     broadcast(PlayerLeave{id});
     broadcast(Chat{kNoPlayer, name + " left the game"});
     drop_player_vehicles(id);
+    drop_player_peds(id);
 }
 
 void Server::on_message(PlayerSlot& from, const Message& msg)
@@ -281,6 +282,65 @@ void Server::on_message(PlayerSlot& from, const Message& msg)
         b.id = from.id;
         from.body = b;
         broadcast(b, from.id);
+    } else if (std::holds_alternative<PedClaim>(msg) || std::holds_alternative<PedState>(msg) ||
+               std::holds_alternative<PedRemove>(msg)) {
+        handle_ped(from, msg);
+    }
+}
+
+void Server::handle_ped(PlayerSlot& from, const Message& msg)
+{
+    if (auto* m = std::get_if<PedClaim>(&msg)) {
+        if (!finite(m->pos) || !std::isfinite(m->heading) || m->model == 0)
+            return;
+        // Cap per player: the oldest shared person goes first.
+        std::vector<std::pair<uint32_t, uint16_t>> owned;
+        for (const auto& [id, p] : peds_)
+            if (p.owner == from.id)
+                owned.push_back({p.created_ms, id});
+        std::sort(owned.begin(), owned.end());
+        for (std::size_t i = 0; owned.size() - i >= cfg_.max_world_peds_per_player && i < owned.size(); ++i) {
+            peds_.erase(owned[i].second);
+            broadcast(PedRemove{owned[i].second});
+        }
+        uint16_t id = next_ped_id_;
+        for (int guard = 0; guard < 65535 && (id == 0 || peds_.count(id)); ++guard)
+            ++id;
+        next_ped_id_ = static_cast<uint16_t>(id + 1);
+        NetPed p;
+        p.net_id = id;
+        p.owner = from.id;
+        p.model = m->model;
+        p.pos = m->pos;
+        p.heading = m->heading;
+        p.created_ms = now_ms();
+        peds_[id] = p;
+        broadcast(PedSpawn{id, from.id, m->local_key, m->model, m->pos, m->heading});
+    } else if (auto* m = std::get_if<PedState>(&msg)) {
+        auto it = peds_.find(m->net_id);
+        if (it == peds_.end() || it->second.owner != from.id || !finite(m->pos) || !finite(m->vel))
+            return;
+        it->second.pos = m->pos;
+        it->second.heading = m->heading;
+        broadcast(*m, from.id);
+    } else if (auto* m = std::get_if<PedRemove>(&msg)) {
+        auto it = peds_.find(m->net_id);
+        if (it == peds_.end() || it->second.owner != from.id)
+            return;
+        peds_.erase(it);
+        broadcast(PedRemove{m->net_id});
+    }
+}
+
+void Server::drop_player_peds(uint16_t player_id)
+{
+    std::vector<uint16_t> gone;
+    for (const auto& [id, p] : peds_)
+        if (p.owner == player_id)
+            gone.push_back(id);
+    for (uint16_t id : gone) {
+        peds_.erase(id);
+        broadcast(PedRemove{id});
     }
 }
 
@@ -329,6 +389,8 @@ void Server::handle_hello(PlayerSlot& from, const Hello& m)
         if (p.body)
             send_to(from.peer, *p.body);
     }
+    for (const auto& [id, p] : peds_)
+        send_to(from.peer, PedSpawn{p.net_id, p.owner, 0, p.model, p.pos, p.heading});
     for (const auto& [id, v] : vehicles_)
         send_to(from.peer, VehicleSpawn{v.net_id, v.owner, 0, v.model, v.pos, v.rot, v.kind, v.driver_model});
     if (world_)

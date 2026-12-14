@@ -58,7 +58,7 @@ Tu personaje (ropa y apariencia)
     plugins\modmee_core\modmee_core.dll por los de modmee-vimp. Lo tiene que tener
     cada jugador que quiera que su cuerpo se vea (y el que lo quiere ver).
     Los sliders de la cara, el color de pelo y la voz todavia no se pasan.
-  - Todos tienen que tener la misma version de vimp (0.5.0).
+  - Todos tienen que tener la misma version de vimp (0.6.0).
   - Para probarlo solo: el bot se viste y copia tu cuerpo. Si te cambias, escribi !ropa.
 
 Jugar en LAN (sin abrir puertos)
@@ -76,10 +76,11 @@ Jugar en LAN (sin abrir puertos)
   - Al unirte apareces al lado del host. Despues, en el chat: /tp te lleva al lado del
     host y /tp NOMBRE al lado de ese jugador.
   - Mundo compartido (autos): cuando estas cerca de otro jugador, el que estaba primero
-    manda en esa zona. Su trafico y sus autos estacionados aparecen en la pantalla de
-    todos (con el mismo conductor), y los juegos de los demas dejan de crear su propio
-    trafico ahi. Lejos de todos, tenes tu trafico normal. La gente de la calle todavia
-    es distinta en cada PC (eso viene despues).
+    manda en esa zona. Su trafico, sus autos estacionados y su gente (peatones, gente de
+    los negocios) aparecen en la pantalla de todos, y los juegos de los demas dejan de
+    crear los suyos ahi. Si a alguno de ellos lo tiran al piso o se muere, lo ven todos.
+    Lejos de todos, tenes tu mundo normal. Pegarle a la gente o a los autos del mundo
+    del otro todavia no se pasa (eso viene despues).
   - T abre el chat (o la tecla que elijas), Enter lo manda, Esc lo cierra.
 
 Probar solo, con un bot

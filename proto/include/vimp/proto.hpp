@@ -18,7 +18,7 @@
 
 namespace vimp {
 
-inline constexpr uint16_t kProtocolVersion = 4;
+inline constexpr uint16_t kProtocolVersion = 5;
 inline constexpr uint16_t kDefaultPort = 7777;
 inline constexpr std::size_t kMaxNameLen = 24;
 inline constexpr std::size_t kMaxChatLen = 160;
@@ -66,6 +66,10 @@ enum class MsgType : uint8_t {
     PlayerPing = 16,
     Appearance = 17,
     Body = 18,
+    PedClaim = 19,
+    PedSpawn = 20,
+    PedState = 21,
+    PedRemove = 22,
 };
 
 // Movement flags carried in PlayerState::flags.
@@ -224,9 +228,46 @@ struct Body {
     std::string text;
 };
 
+// Shared world, people: the player in charge of an area shares the people
+// around them (pedestrians, shop staff...). Same scheme as world cars.
+// Client -> server: "this person of my world is shared now".
+struct PedClaim {
+    uint32_t local_key = 0;
+    uint64_t model = 0;
+    Vec3f pos;
+    float heading = 0.f;
+};
+
+// Server -> clients. A shared person exists; the owner matches local_key.
+struct PedSpawn {
+    uint16_t net_id = 0;
+    uint16_t owner = kNoPlayer;
+    uint32_t local_key = 0;
+    uint64_t model = 0;
+    Vec3f pos;
+    float heading = 0.f;
+};
+
+// Owner -> server -> others. flags: PlayerFlags (running, ragdoll, dead...).
+struct PedState {
+    uint16_t net_id = 0;
+    uint32_t time_ms = 0;
+    Vec3f pos;
+    float heading = 0.f;
+    Vec3f vel;
+    uint8_t flags = 0;
+    uint8_t health = 100;
+};
+
+// Owner -> server -> everyone: no longer shared.
+struct PedRemove {
+    uint16_t net_id = 0;
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoin, PlayerLeave, PlayerState,
                              VehicleClaim, VehicleSpawn, VehicleState, VehicleOwner, VehicleRemove,
-                             WorldState, Chat, Ping, Pong, PlayerPing, Appearance, Body>;
+                             WorldState, Chat, Ping, Pong, PlayerPing, Appearance, Body,
+                             PedClaim, PedSpawn, PedState, PedRemove>;
 
 // ---------------------------------------------------------------------------
 // Serialization
@@ -545,6 +586,61 @@ inline void read_body(Reader& r, Body& m)
     m.text = r.lstr(kMaxBodyText);
 }
 
+inline void write_body(Writer& w, const PedClaim& m)
+{
+    w.u32(m.local_key);
+    w.u64(m.model);
+    w.vec(m.pos);
+    w.f32(m.heading);
+}
+inline void read_body(Reader& r, PedClaim& m)
+{
+    m.local_key = r.u32();
+    m.model = r.u64();
+    m.pos = r.vec();
+    m.heading = r.f32();
+}
+inline void write_body(Writer& w, const PedSpawn& m)
+{
+    w.u16(m.net_id);
+    w.u16(m.owner);
+    w.u32(m.local_key);
+    w.u64(m.model);
+    w.vec(m.pos);
+    w.f32(m.heading);
+}
+inline void read_body(Reader& r, PedSpawn& m)
+{
+    m.net_id = r.u16();
+    m.owner = r.u16();
+    m.local_key = r.u32();
+    m.model = r.u64();
+    m.pos = r.vec();
+    m.heading = r.f32();
+}
+inline void write_body(Writer& w, const PedState& m)
+{
+    w.u16(m.net_id);
+    w.u32(m.time_ms);
+    w.vec(m.pos);
+    w.f32(m.heading);
+    w.vec(m.vel);
+    w.u8(m.flags);
+    w.u8(m.health);
+}
+inline void read_body(Reader& r, PedState& m)
+{
+    m.net_id = r.u16();
+    m.time_ms = r.u32();
+    m.pos = r.vec();
+    m.heading = r.f32();
+    m.vel = r.vec();
+    m.flags = r.u8();
+    m.health = r.u8();
+}
+inline void write_body(Writer& w, const PedRemove& m) { w.u16(m.net_id); }
+inline void read_body(Reader& r, PedRemove& m) { m.net_id = r.u16(); }
+
 template <class T> struct TypeOf;
 template <> struct TypeOf<Hello> { static constexpr MsgType v = MsgType::Hello; };
 template <> struct TypeOf<Welcome> { static constexpr MsgType v = MsgType::Welcome; };
@@ -564,6 +660,10 @@ template <> struct TypeOf<Pong> { static constexpr MsgType v = MsgType::Pong; };
 template <> struct TypeOf<PlayerPing> { static constexpr MsgType v = MsgType::PlayerPing; };
 template <> struct TypeOf<Appearance> { static constexpr MsgType v = MsgType::Appearance; };
 template <> struct TypeOf<Body> { static constexpr MsgType v = MsgType::Body; };
+template <> struct TypeOf<PedClaim> { static constexpr MsgType v = MsgType::PedClaim; };
+template <> struct TypeOf<PedSpawn> { static constexpr MsgType v = MsgType::PedSpawn; };
+template <> struct TypeOf<PedState> { static constexpr MsgType v = MsgType::PedState; };
+template <> struct TypeOf<PedRemove> { static constexpr MsgType v = MsgType::PedRemove; };
 
 template <class T>
 std::optional<Message> read_as(Reader& r)
@@ -617,6 +717,10 @@ inline std::optional<Message> decode(const uint8_t* data, std::size_t size)
     case MsgType::PlayerPing: return detail::read_as<PlayerPing>(r);
     case MsgType::Appearance: return detail::read_as<Appearance>(r);
     case MsgType::Body: return detail::read_as<Body>(r);
+    case MsgType::PedClaim: return detail::read_as<PedClaim>(r);
+    case MsgType::PedSpawn: return detail::read_as<PedSpawn>(r);
+    case MsgType::PedState: return detail::read_as<PedState>(r);
+    case MsgType::PedRemove: return detail::read_as<PedRemove>(r);
     }
     return std::nullopt;
 }
@@ -629,7 +733,8 @@ inline std::optional<Message> decode(const std::vector<uint8_t>& bytes)
 // Reliable messages go on channel 0; states on channel 1, unreliable.
 inline bool is_state_message(const Message& m)
 {
-    return std::holds_alternative<PlayerState>(m) || std::holds_alternative<VehicleState>(m);
+    return std::holds_alternative<PlayerState>(m) || std::holds_alternative<VehicleState>(m) ||
+           std::holds_alternative<PedState>(m);
 }
 
 // Keeps printable ASCII and common UTF-8 bytes, strips control characters.

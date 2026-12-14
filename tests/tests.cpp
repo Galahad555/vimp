@@ -512,6 +512,23 @@ static void test_world_share(uint16_t port, bool verbose)
     own.model = b_traffic;
     own.pos = rig.gb.me().pos + Vec3f{5, 5, 0};
     rig.gb.add(own);
+    // People: a walker and a shop clerk in A's world, a local of B's world.
+    const uint64_t walker_model = 0x5EED, clerk_model = 0xC1E4, b_local = 0xB0B0;
+    FakeGame::Ent walker;
+    walker.model = walker_model;
+    walker.pos = rig.ga.me().pos + Vec3f{0, 8, 0};
+    walker.has_target = true;
+    walker.target = walker.pos + Vec3f{0, 40, 0};
+    walker.blend = 1.f;
+    const uint64_t walker_id = rig.ga.add(walker);
+    FakeGame::Ent clerk;
+    clerk.model = clerk_model;
+    clerk.pos = rig.ga.me().pos + Vec3f{-6, 3, 0};
+    const uint64_t clerk_id = rig.ga.add(clerk);
+    FakeGame::Ent local;
+    local.model = b_local;
+    local.pos = rig.gb.me().pos + Vec3f{3, -3, 0};
+    rig.gb.add(local);
 
     rig.a.connect("127.0.0.1", port);
     CHECK(rig.wait(3000, [&] { return rig.a.state() == SessionState::Online; }));
@@ -528,9 +545,41 @@ static void test_world_share(uint16_t port, bool verbose)
     CHECK_MSG(rig.ga.vehicles_with_model(taxi).size() == 1, "A has %zu taxis", rig.ga.vehicles_with_model(taxi).size());
     std::printf("  B shows A's taxi with its driver; B's own traffic is gone\n");
 
+    // People: B shows A's walker and clerk, and not its own local.
+    CHECK(rig.wait(6000, [&] {
+        return rig.gb.peds_with_model(walker_model).size() == 1 && rig.gb.peds_with_model(clerk_model).size() == 1;
+    }));
+    CHECK_MSG(rig.gb.peds_with_model(b_local).empty(), "B still has its own people");
+    CHECK(rig.gb.suppressed_ped_frames > 0);
+    rig.run(3000);
+    {
+        const auto w = rig.gb.peds_with_model(walker_model);
+        if (!w.empty()) {
+            const float err = length(rig.gb.ents[w[0]].pos - rig.ga.ents[walker_id].pos);
+            std::printf("  walker: A y=%.1f, copy on B y=%.1f (error %.2f m)\n", rig.ga.ents[walker_id].pos.y,
+                        rig.gb.ents[w[0]].pos.y, err);
+            CHECK_MSG(err < 3.f, "walker error %.2f m", err);
+        }
+    }
+    // The clerk is knocked down, then dies: B sees both.
+    rig.ga.ents[clerk_id].ragdoll = true;
+    CHECK(rig.wait(3000, [&] {
+        const auto c = rig.gb.peds_with_model(clerk_model);
+        return !c.empty() && rig.gb.ents[c[0]].ragdoll;
+    }));
+    rig.ga.ents[clerk_id].dead = true;
+    CHECK(rig.wait(3000, [&] {
+        const auto c = rig.gb.peds_with_model(clerk_model);
+        return !c.empty() && rig.gb.ents[c[0]].dead;
+    }));
+    std::printf("  people: B sees A's walker walk and A's clerk fall and die\n");
+
     // B goes far away: back to its own world, the copy goes, A keeps its taxi.
     rig.gb.me().pos = Vec3f{1500, 0, 10};
-    CHECK(rig.wait(6000, [&] { return rig.gb.vehicles_with_model(taxi).empty() && rig.gb.peds_with_model(cabbie).empty(); }));
+    CHECK(rig.wait(6000, [&] {
+        return rig.gb.vehicles_with_model(taxi).empty() && rig.gb.peds_with_model(cabbie).empty() &&
+               rig.gb.peds_with_model(walker_model).empty() && rig.gb.peds_with_model(clerk_model).empty();
+    }));
     const int frames = rig.gb.suppressed_frames;
     rig.run(500);
     CHECK_MSG(rig.gb.suppressed_frames == frames, "B still hides its traffic far away");

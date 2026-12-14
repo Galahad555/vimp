@@ -64,6 +64,21 @@ struct NearbyVehicle {
     bool driver_is_player = false;
 };
 
+// A person of the local world near the player.
+struct NearbyPed {
+    EntityRef entity;
+    uint64_t model = 0;
+    Vec3f pos;
+    float heading = 0.f;
+    Vec3f vel;
+    bool mission = false;     // made by a script (ours or the game's)
+    bool is_player = false;
+    bool human = true;        // not an animal
+    bool in_vehicle = false;
+    uint8_t flags = 0;        // PlayerFlags: ragdoll, dead
+    uint8_t health = 100;     // 0..100
+};
+
 class IGame {
 public:
     virtual ~IGame() = default;
@@ -113,6 +128,15 @@ public:
     virtual void suppress_ambient_vehicles() = 0;
     // Removes the traffic the game made so far (not mission / script cars).
     virtual void clear_ambient_vehicles() = 0;
+
+    // People around the local player (at most max), and the same switches as
+    // for traffic.
+    virtual std::vector<NearbyPed> nearby_peds(int max) = 0;
+    virtual void suppress_ambient_peds() = 0;
+    virtual void clear_ambient_peds() = 0;
+    // Copies of shared people: knocked down for a while, or dead.
+    virtual void ped_ragdoll(EntityRef ped, int ms) = 0;
+    virtual void ped_kill(EntityRef ped) = 0;
 
     // World.
     virtual std::optional<WorldState> read_world() = 0;

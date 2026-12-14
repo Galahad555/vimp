@@ -45,6 +45,7 @@ struct SessionConfig {
     float world_follow_leave_m = 140.f;  // further than this: back to your own world
     float world_share_m = 150.f;         // cars this close to the player in charge are shared
     int max_world_vehicles = 32;
+    int max_world_peds = 32;
     // One model per player for the copies, so a body put on "every ped of a model"
     // (Modmee) lands on one player's copy only. Rare adult models. The first
     // player you see gets the first one (the one tested most), and a model the
@@ -258,6 +259,42 @@ private:
     void update_world_share(IGame& game, const LocalPlayer& me, double now);
     void unshare_world_vehicles(const LocalPlayer& me, bool all);
     void update_world_driver(IGame& game, NetVehicle& v, double now);
+
+    // shared people (stage 2)
+    struct WorldPed {
+        uint16_t net_id = 0;
+        uint16_t owner = kNoPlayer;
+        uint64_t model = 0;
+        EntityRef entity;
+        bool local_origin = false;     // a person of our own world that we share
+        // owner side
+        double last_sent_ms = -1e9;
+        bool moving = false;
+        // copy side
+        PedState latest;
+        bool has_state = false;
+        enum class Spawn { None, Requested, Ready } spawn = Spawn::None;
+        double spawn_requested_ms = 0;
+        double retry_after_ms = 0;
+        double next_move_ms = 0;
+        bool shown_ragdoll = false;
+        bool shown_dead = false;
+    };
+    std::map<uint16_t, WorldPed> world_peds_;
+    struct PendingPed {
+        EntityRef entity;
+        double sent_ms = 0;
+    };
+    std::map<uint32_t, PendingPed> pending_peds_;
+    double world_next_ped_scan_ms_ = 0;
+    std::vector<NearbyPed> last_nearby_peds_;
+    void on_ped_message(IGame& game, const Message& msg, double now);
+    void share_world_peds(IGame& game, const LocalPlayer& me, double now, bool followers_near);
+    void unshare_world_peds(const LocalPlayer& me, bool all);
+    void cull_own_peds(IGame& game, const LocalPlayer& me);
+    void update_world_ped_copies(IGame& game, const LocalPlayer& me, double now);
+    void despawn_world_ped(IGame& game, WorldPed& p);
+    WorldPed* world_ped_by_entity(EntityRef e);
     uint32_t next_claim_key_ = 1;
 
     double last_send_ms_ = -1e9;

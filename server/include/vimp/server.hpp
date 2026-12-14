@@ -29,7 +29,8 @@ struct ServerConfig {
     float max_speed_on_foot = 60.f;  // m/s, anything above is treated as a teleport
     float max_speed_vehicle = 160.f; // m/s
     std::size_t max_vehicles_per_player = 6;
-    std::size_t max_world_vehicles_per_player = 48;  // traffic shared by the player in charge of an area
+    std::size_t max_world_vehicles_per_player = 48;
+    std::size_t max_world_peds_per_player = 48;      // people shared by the player in charge of an area  // traffic shared by the player in charge of an area
     bool lan_discovery = true;       // answer LAN searches
     uint16_t discovery_port = kDiscoveryPort;
 };
@@ -97,6 +98,8 @@ private:
     void handle_chat(PlayerSlot& from, const Chat& m);
     void remove_vehicle(uint16_t net_id);
     void drop_player_vehicles(uint16_t player_id);
+    void handle_ped(PlayerSlot& from, const Message& msg);
+    void drop_player_peds(uint16_t player_id);
     void periodic();
     uint16_t world_authority() const;
     uint16_t occupant_driver(uint16_t net_id) const;
@@ -115,6 +118,16 @@ private:
     mutable std::mutex mu_; // guards players_/vehicles_ for the count getters
     std::map<uint16_t, PlayerSlot> players_;
     std::map<uint16_t, NetVehicle> vehicles_;
+    struct NetPed {
+        uint16_t net_id = 0;
+        uint16_t owner = kNoPlayer;
+        uint64_t model = 0;
+        Vec3f pos;
+        float heading = 0.f;
+        uint32_t created_ms = 0;
+    };
+    std::map<uint16_t, NetPed> peds_;
+    uint16_t next_ped_id_ = 1;
     uint16_t next_vehicle_id_ = 1;
     std::optional<WorldState> world_;
     uint32_t last_world_broadcast_ms_ = 0;
