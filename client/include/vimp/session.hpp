@@ -32,15 +32,18 @@ struct SessionConfig {
     double interp_delay_ms = 100.0;
     double send_interval_ms = 50.0; // 20 Hz
     bool sync_world = true;
+    bool join_near_host = true;     // when joining, appear next to the host
     bool map_blips = true;          // other players as dots on the map / minimap
     bool sync_outfits = true;       // send my look and dress the others' copies in theirs
     bool use_player_model = false;  // build each copy from that player's own model (experimental)
     bool sync_bodies = true;        // Modmee bodies (size, skin, sliders)
     // One model per player for the copies, so a body put on "every ped of a model"
-    // (Modmee) lands on one player's copy only. Rare adult models.
-    std::vector<uint64_t> copy_models = {0x6CDD53B4F85A54FCULL /* navy pilot */, 0xA5624D7F943BF2D0ULL /* park ranger */,
-                                         0xBE4BEFBBA7BE8A4DULL /* coast guard */, 0x49CBEA11ECC603FCULL /* firefighter */,
-                                         0x903978ED51A7B94AULL /* EMT */, 0xE30935864A8FDB5AULL /* armored SWAT */};
+    // (Modmee) lands on one player's copy only. Rare adult models. The first
+    // player you see gets the first one (the one tested most), and a model the
+    // game won't dress is dropped for the next.
+    std::vector<uint64_t> copy_models = {0xBE4BEFBBA7BE8A4DULL /* coast guard */, 0x6CDD53B4F85A54FCULL /* navy pilot */,
+                                         0x49CBEA11ECC603FCULL /* firefighter */, 0x903978ED51A7B94AULL /* EMT */,
+                                         0xA5624D7F943BF2D0ULL /* park ranger */, 0xE30935864A8FDB5AULL /* armored SWAT */};
     std::string mod_version = VIMP_SESSION_VERSION;
 };
 
@@ -141,6 +144,10 @@ private:
         double dress_started_ms = 0;
         double dress_retry_ms = 0;
         int dress_failures = 0;
+        // which of cfg.copy_models this copy uses (-1 = none yet), and the ones
+        // the game would not dress
+        int copy_slot = -1;
+        uint32_t copy_bad = 0;
         // ground fix: what to add to the reported height so the copy stands on our ground
         float ground_dz = 0.f;
         double ground_next_ms = 0;
@@ -164,6 +171,8 @@ private:
         double spawn_requested_ms = 0;
         int spawn_failures = 0;
         double retry_after_ms = 0;
+        int created_count = 0;       // copies we asked the game for (in the last minute)
+        double first_created_ms = 0;
         double last_state_sent_ms = -1e9;
         double last_claim_ms = -1e9;
         Vec3f prev_rot;
@@ -175,6 +184,7 @@ private:
     void send_local_state(IGame& game, const LocalPlayer& me, double now);
     void manage_local_vehicle(IGame& game, const LocalPlayer& me, double now);
     void update_remotes(IGame& game, const LocalPlayer& me, double now);
+    void update_goto(IGame& game, const LocalPlayer& me, double now);
     void update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, double now);
     void update_remote_motion(IGame& game, Remote& r, const PlayerState& s, double now);
     void update_vehicles(IGame& game, const LocalPlayer& me, double now);
@@ -188,7 +198,7 @@ private:
     void send_local_body(IGame& game, double now);
     void update_body(IGame& game, Remote& r, double now);
     void clear_body(IGame& game, Remote& r);
-    uint64_t copy_model_for(IGame& game, uint16_t id, int failures);
+    uint64_t copy_model_for(IGame& game, Remote& r);
     void remove_blip(IGame& game, Remote& r);
     void despawn_vehicle(IGame& game, NetVehicle& v);
     void clear_world(IGame* game);
@@ -208,6 +218,11 @@ private:
     std::string last_error_;
     std::string server_name_;
     uint16_t my_id_ = kNoPlayer;
+    // "go next to this player": kNoPlayer = nothing; goto_host_ = the host
+    // (the player who was there first), resolved once their position arrives
+    uint16_t goto_id_ = kNoPlayer;
+    bool goto_host_ = false;
+    double goto_until_ms_ = 0;
     int reconnect_attempts_ = 0;
     double reconnect_at_ms_ = 0;
 

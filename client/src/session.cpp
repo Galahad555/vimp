@@ -1,6 +1,7 @@
 #include "vimp/session.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 
 namespace vimp {
@@ -95,6 +96,24 @@ void Session::send_chat(const std::string& text)
     const std::string t = sanitize_text(text, kMaxChatLen);
     if (t.empty() || !net_ || state_ != SessionState::Online)
         return;
+    // "/ir" takes you next to the host, "/ir NAME" next to that player. Local only.
+    if (t == "/ir" || t.rfind("/ir ", 0) == 0) {
+        const std::string who = t.size() > 4 ? t.substr(4) : std::string();
+        goto_id_ = kNoPlayer;
+        goto_host_ = who.empty();
+        auto lower = [](std::string x) {
+            for (char& c : x)
+                c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return x;
+        };
+        for (const auto& [id, r] : remotes_)
+            if (!who.empty() && lower(r.name).rfind(lower(who), 0) == 0) {
+                goto_id_ = id;
+                break;
+            }
+        goto_until_ms_ = now_ms_f() + 5000.0;
+        return;
+    }
     net_->send(Chat{kNoPlayer, t});
 }
 
@@ -237,8 +256,50 @@ void Session::tick(IGame& game, double now)
     timed("leer cuerpo", [&] { send_local_body(game, now); });
     timed("vehiculos", [&] { update_vehicles(game, me, now); });
     timed("jugadores", [&] { update_remotes(game, me, now); });
+    update_goto(game, me, now);
     timed("mundo", [&] { sync_world(game, now); });
     timed("nombres", [&] { build_name_tags(game, me); });
+}
+
+void Session::update_goto(IGame& game, const LocalPlayer& me, double now)
+{
+    if (!goto_host_ && goto_id_ == kNoPlayer)
+        return;
+    if (now > goto_until_ms_) {
+        goto_host_ = false;
+        goto_id_ = kNoPlayer;
+        return;
+    }
+    uint16_t target = goto_id_;
+    if (goto_host_) {
+        // The host is the one who was there first: the lowest id. If that's
+        // me, I am the host and stay where I am.
+        target = kNoPlayer;
+        for (const auto& [id, r] : remotes_)
+            if (id < my_id_ && (target == kNoPlayer || id < target))
+                target = id;
+        if (target == kNoPlayer) {
+            if (!remotes_.empty() || now > goto_until_ms_ - 12000.0) {
+                goto_host_ = false;
+            }
+            return;
+        }
+    }
+    auto it = remotes_.find(target);
+    if (it == remotes_.end() || me.vehicle.valid() || !me.ped.valid())
+        return;
+    const PlayerState* s = it->second.buf.latest();
+    if (!s)
+        return;   // their position hasn't arrived yet
+    // Beside them, a little more room if they sit in a car.
+    const float side = s->vehicle != kNoVehicle ? 4.f : 2.f;
+    Vec3f at = s->pos + Vec3f{std::cos(s->heading) * side, std::sin(s->heading) * side, 0.f};
+    if (auto gz = game.ground_z(at + Vec3f{0.f, 0.f, 1.5f}); gz && std::fabs(*gz - at.z) < 5.f)
+        at.z = *gz;
+    game.ped_teleport(me.ped, at, s->heading);
+    log(game, LogLevel::Info, "fui al lado de " + it->second.name);
+    goto_host_ = false;
+    goto_id_ = kNoPlayer;
 }
 
 void Session::perf_add(const char* what, double ms)
@@ -282,6 +343,11 @@ void Session::handle_events(IGame& game, double now)
             const bool was_reconnect = state_ == SessionState::Reconnecting;
             state_ = SessionState::Online;
             reconnect_attempts_ = 0;
+            if (!was_reconnect && cfg_.join_near_host) {
+                goto_host_ = true;         // appear next to the host (if it isn't me)
+                goto_id_ = kNoPlayer;
+                goto_until_ms_ = now + 15000.0;
+            }
             outfit_sent_ = false;          // the (new) server needs my look again
             body_sent_ = false;
             next_outfit_read_ms_ = 0;
@@ -581,6 +647,34 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
     const auto* latest = v.buf.latest();
     const Vec3f pos = latest ? latest->pos : v.pos;
     const Vec3f rot = latest ? latest->rot : v.rot;
+    // Every car of ours, and the one we sit in, is never taken for this one.
+    auto taken = [&] {
+        std::vector<EntityRef> exclude;
+        for (const auto& [id, o] : vehicles_)
+            if (o.entity.valid())
+                exclude.push_back(o.entity);
+        for (const auto& [key, c] : pending_claims_)
+            exclude.push_back(c.entity);
+        const LocalPlayer me = game.read_local();
+        if (me.vehicle.valid())
+            exclude.push_back(me.vehicle);
+        return exclude;
+    };
+    // The copy may already be standing there: one we asked for that showed up
+    // late, or ours whose handle we lost. Take it instead of making another,
+    // so a car is never stacked on top of its own copy.
+    auto adopt = [&](float radius) {
+        const EntityRef e = game.find_new_vehicle(v.model, pos, radius, taken());
+        if (!e.valid())
+            return false;
+        v.entity = e;
+        v.spawn = NetVehicle::Spawn::Ready;
+        v.spawn_failures = 0;
+        game.setup_remote_vehicle(e);
+        game.release_model(v.model);
+        game.drive_vehicle(e, pos, rot, latest ? latest->vel : Vec3f{}, true);
+        return true;
+    };
     auto fail = [&](const std::string& why) {
         ++v.spawn_failures;
         v.spawn = NetVehicle::Spawn::None;
@@ -590,6 +684,16 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
     };
     switch (v.spawn) {
     case NetVehicle::Spawn::None:
+        if (v.created_count > 0 && adopt(6.f)) {
+            log(game, LogLevel::Info, "vehiculo " + std::to_string(v.net_id) + " recuperado (ya estaba)");
+            return;
+        }
+        // Safety net: never keep making copies of the same car.
+        if (v.created_count >= 3 && now - v.first_created_ms < 60000.0) {
+            v.retry_after_ms = v.first_created_ms + 60000.0;
+            log(game, LogLevel::Warn, "vehiculo " + std::to_string(v.net_id) + ": demasiadas copias, espero 1 minuto");
+            return;
+        }
         if (!game.model_valid(v.model)) {
             v.retry_after_ms = now + 60000;
             log(game, LogLevel::Warn, "modelo de vehiculo desconocido en este juego");
@@ -610,18 +714,22 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
             return;
         if (rc < 0)
             return fail("el juego rechazo el pedido");
+        if (v.created_count == 0 || now - v.first_created_ms >= 60000.0) {
+            v.created_count = 0;
+            v.first_created_ms = now;
+        }
+        ++v.created_count;
         v.spawn = NetVehicle::Spawn::Requested;
         v.spawn_requested_ms = now;
         break;
     }
     case NetVehicle::Spawn::Requested: {
-        if (now - v.spawn_requested_ms > kSpawnFindTimeoutMs)
+        if (now - v.spawn_requested_ms > kSpawnFindTimeoutMs) {
+            if (adopt(15.f)) // it did appear, a bit further away
+                return;
             return fail("no aparecio");
-        std::vector<EntityRef> exclude;
-        for (const auto& [id, o] : vehicles_)
-            if (o.entity.valid())
-                exclude.push_back(o.entity);
-        const EntityRef e = game.find_new_vehicle(v.model, pos, 8.f, exclude);
+        }
+        const EntityRef e = game.find_new_vehicle(v.model, pos, 8.f, taken());
         if (!e.valid())
             return;
         v.entity = e;
@@ -727,7 +835,7 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         if (cfg_.use_player_model && s.model != 0 && r.player_model_failures < 2 && game.model_valid(s.model))
             r.model = s.model;
         if (r.model == 0)
-            r.model = copy_model_for(game, r.id, r.spawn_failures);
+            r.model = copy_model_for(game, r);
         if (r.model == 0)
             r.model = pick_ped_model(game);
         if (r.model == 0) {
@@ -899,12 +1007,28 @@ void Session::despawn_remote(IGame& game, Remote& r)
 // ---------------------------------------------------------------------------
 // Bodies (Modmee)
 
-uint64_t Session::copy_model_for(IGame& game, uint16_t id, int failures)
+uint64_t Session::copy_model_for(IGame& game, Remote& r)
 {
-    if (cfg_.copy_models.empty() || failures >= 2)   // that model would not spawn: the usual one instead
+    if (cfg_.copy_models.empty() || r.spawn_failures >= 2)   // that model would not spawn: the usual one instead
         return 0;
-    const uint64_t m = cfg_.copy_models[static_cast<std::size_t>(id) % cfg_.copy_models.size()];
-    return game.model_valid(m) ? m : 0;
+    const int n = static_cast<int>(std::min<std::size_t>(cfg_.copy_models.size(), 32));
+    auto usable = [&](int i) { return !(r.copy_bad & (1u << i)) && game.model_valid(cfg_.copy_models[static_cast<std::size_t>(i)]); };
+    if (r.copy_slot < 0 || r.copy_slot >= n || !usable(r.copy_slot)) {
+        // The first free model, counted on this PC: the first player you see
+        // gets the first one, whatever their id on the server.
+        r.copy_slot = -1;
+        for (int pass = 0; pass < 2 && r.copy_slot < 0; ++pass)
+            for (int i = 0; i < n && r.copy_slot < 0; ++i) {
+                if (!usable(i))
+                    continue;
+                const bool used = std::any_of(remotes_.begin(), remotes_.end(), [&](const auto& kv) {
+                    return kv.second.id != r.id && kv.second.copy_slot == i;
+                });
+                if (!used || pass == 1) // all taken: share one
+                    r.copy_slot = i;
+            }
+    }
+    return r.copy_slot >= 0 ? cfg_.copy_models[static_cast<std::size_t>(r.copy_slot)] : 0;
 }
 
 void Session::send_local_body(IGame& game, double now)
@@ -1029,6 +1153,16 @@ void Session::update_dress(IGame& game, Remote& r, double now)
         r.dress_retry_ms = now + 3000.0 * r.dress_failures;
         log(game, LogLevel::Warn,
             std::string("no se pudo vestir a ") + r.name + (st == 0 ? " (tardo demasiado)" : " (el juego lo rechazo)"));
+        if (r.dress_failures >= 4 && r.copy_slot >= 0 &&
+            r.model == cfg_.copy_models[static_cast<std::size_t>(r.copy_slot)]) {
+            // This model won't wear it: build the copy again from the next one.
+            r.copy_bad |= 1u << r.copy_slot;
+            r.copy_slot = -1;
+            r.dress_failures = 0;
+            r.dress_retry_ms = 0;
+            log(game, LogLevel::Warn, "la copia de " + r.name + " no se deja vestir: pruebo con otro modelo");
+            despawn_remote(game, r);
+        }
     }
 }
 

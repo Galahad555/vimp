@@ -39,6 +39,7 @@ struct PluginConfig {
     bool sync_world = true;
     bool debug_overlay = false;         // H1: show the local player's numbers on screen
     bool show_status = false;           // keep the status line at the top on all the time
+    bool join_near_host = true;         // when joining, appear next to the host
     bool map_blips = true;              // other players as dots on the map
     bool sync_outfits = true;           // send my look, dress the others' copies in theirs
     bool use_player_model = false;      // copies use each player's own model (experimental)

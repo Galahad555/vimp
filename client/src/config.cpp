@@ -187,6 +187,8 @@ bool PluginConfig::load(const std::string& path)
             use_player_model = to_bool(v);
         else if (k == "sync_outfits")
             sync_outfits = to_bool(v);
+        else if (k == "join_near_host")
+            join_near_host = to_bool(v);
         else if (k == "map_blips")
             map_blips = to_bool(v);
         else if (k == "blip_style")
@@ -261,6 +263,8 @@ bool PluginConfig::save(const std::string& path) const
       << "sync_bodies=" << (sync_bodies ? 1 : 0) << "\n"
       << "; experimental: las copias usan el mismo modelo que cada jugador (1/0)\n"
       << "use_player_model=" << (use_player_model ? 1 : 0) << "\n"
+      << "; al unirte a una partida, aparecer al lado del host (1/0). En el chat: /ir o /ir NOMBRE\n"
+      << "join_near_host=" << (join_near_host ? 1 : 0) << "\n"
       << "; otros jugadores como punto en el mapa (1/0), y como se ve el punto\n"
       << "map_blips=" << (map_blips ? 1 : 0) << "\n"
       << "blip_style=0x" << std::hex << blip_style << "\n"

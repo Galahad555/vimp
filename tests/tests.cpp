@@ -296,6 +296,10 @@ static void test_session(uint16_t port, bool verbose)
     }));
     std::printf("  conectados: A id %u, B id %u\n", rig.a.my_id(), rig.b.my_id());
 
+    // --- B joined A's game: it appears next to A (the host), A stays put.
+    CHECK(rig.wait(3000, [&] { return length(rig.gb.me().pos - rig.ga.me().pos) < 3.f; }));
+    CHECK_MSG(length(rig.ga.me().pos - Vec3f{0, 0, 10}) < 0.01f, "A se movio");
+
     // --- A walks east at 5 m/s; B must create a ped for A and follow it.
     auto walk = [&](float dt) {
         auto& me = rig.ga.me();
@@ -360,6 +364,24 @@ static void test_session(uint16_t port, bool verbose)
     // --- A gets out, B takes the wheel of its copy: ownership moves to B.
     rig.ga.ents[car_id].vel = {};
     rig.ga.me().in_vehicle = 0;
+    rig.run(1500);
+
+    // --- B loses its handle to the copy (the car is still there): it must take
+    // the same car back, not stack a new copy on top of it every few seconds.
+    if (replica_id) {
+        const uint64_t moved = rig.gb.next_id++;
+        rig.gb.ents[moved] = rig.gb.ents[replica_id];
+        rig.gb.ents.erase(replica_id);
+        for (auto& [id, e] : rig.gb.ents)
+            if (e.in_vehicle == replica_id)
+                e.in_vehicle = moved;
+        replica_id = moved;
+        rig.run(8000);
+        const auto cars = rig.gb.vehicles_with_model(car_model);
+        CHECK_MSG(cars.size() == 1, "copias del auto en B: %zu", cars.size());
+        if (cars.size() == 1)
+            replica_id = cars[0];
+    }
     rig.ga.me().seat = -2;
     rig.ga.me().pos = rig.ga.ents[car_id].pos + Vec3f{3, 0, 0};
     rig.run(1000);
