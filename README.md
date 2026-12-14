@@ -28,7 +28,7 @@ Releases: <https://github.com/Galahad555/vimp/releases>. The zip has `plugins/vi
 ## How it works
 
 - Network: ENet over UDP, port 7777. Channel 0 reliable (connection, chat, cars, owners), channel 1 unreliable (positions at 20 Hz).
-- No port forwarding: the host plays on LAN; friends find the game with "Find LAN games" (broadcast on every network adapter, so it also works with Radmin VPN, Hamachi or ZeroTier) or by typing its IP. Joining puts you next to the host; `/goto [name]` in chat moves you next to a player.
+- No port forwarding: the host plays on LAN; friends find the game with "Find LAN games" (broadcast on every network adapter, so it also works with Radmin VPN, Hamachi or ZeroTier) or by typing its IP. Joining puts you next to the host; `/tp [name]` in chat moves you next to a player.
 - Owner authority: each client sends its character and the car it drives. The server relays, limits speeds and decides who owns each car (it passes to whoever takes the wheel).
 - Others are drawn 100 ms behind, interpolating between states and extrapolating a little when packets are late. Copies are snapped to the local ground.
 - Remote players: a ped created with `VISE::_CREATE_PED` (mission entity, invincible, no reactions), dressed in the player's outfit and, with Modmee for vimp, given their body; moved with `TASK_GO_STRAIGHT_TO_COORD` (walk/run/sprint by speed) and teleported if it drifts more than 6 m.

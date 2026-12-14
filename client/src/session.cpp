@@ -97,11 +97,11 @@ void Session::send_chat(const std::string& text)
     const std::string t = sanitize_text(text, kMaxChatLen);
     if (t.empty() || !net_ || state_ != SessionState::Online)
         return;
-    // "/goto" takes you next to the host, "/goto NAME" next to that player.
-    // Local only. "/ir" is the Spanish spelling.
+    // "/tp" takes you next to the host, "/tp NAME" next to that player.
+    // Local only. "/goto" and "/ir" do the same.
     std::string cmd_arg;
     bool is_goto = false;
-    for (const char* c : {"/goto", "/ir"}) {
+    for (const char* c : {"/tp", "/goto", "/ir"}) {
         const std::string c_s = c;
         if (t == c_s || t.rfind(c_s + " ", 0) == 0) {
             is_goto = true;

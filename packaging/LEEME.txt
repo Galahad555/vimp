@@ -73,8 +73,8 @@ Jugar en LAN (sin abrir puertos)
          "(virtual: ..., no sirve)": VirtualBox, Hyper-V, WSL, etc. Ignorala.
        No hace falta escribir el puerto: si no se pone, es 7777. Solo se agrega
        (ej. 192.168.100.4:7800) si el host cambio el puerto.
-  - Al unirte apareces al lado del host. Despues, en el chat: /ir te lleva al lado del
-    host y /ir NOMBRE al lado de ese jugador (en ingles: /goto).
+  - Al unirte apareces al lado del host. Despues, en el chat: /tp te lleva al lado del
+    host y /tp NOMBRE al lado de ese jugador.
   - Cada PC tiene su propio mundo: los autos estacionados y la gente de la calle no son
     los mismos para todos. Lo que si se ve igual: los jugadores, sus autos, la hora y
     el clima.

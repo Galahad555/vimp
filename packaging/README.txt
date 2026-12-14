@@ -72,8 +72,8 @@ Play on LAN (no port forwarding)
          "(virtual: ..., won't work)": VirtualBox, Hyper-V, WSL, etc. Ignore it.
        You don't need to type the port: without one it's 7777. Add it only
        (e.g. 192.168.100.4:7800) if the host changed the port.
-  - When you join you appear next to the host. Later, in the chat: /goto takes you next to
-    the host and /goto NAME next to that player.
+  - When you join you appear next to the host. Later, in the chat: /tp takes you next to
+    the host and /tp NAME next to that player.
   - Each PC has its own world: parked cars and people on the street are not the same
     for everyone. What does look the same: the players, their cars, the time and the weather.
   - T opens the chat (or the key you pick), Enter sends it, Esc closes it.

@@ -296,7 +296,7 @@ bool PluginConfig::save(const std::string& path) const
       << "sync_bodies=" << (sync_bodies ? 1 : 0) << "\n"
       << "; experimental: copies use each player's own model (1/0)\n"
       << "use_player_model=" << (use_player_model ? 1 : 0) << "\n"
-      << "; when joining a game, appear next to the host (1/0). In chat: /goto or /goto NAME\n"
+      << "; when joining a game, appear next to the host (1/0). In chat: /tp or /tp NAME\n"
       << "join_near_host=" << (join_near_host ? 1 : 0) << "\n"
       << "; other players as a dot on the map (1/0), and how the dot looks\n"
       << "map_blips=" << (map_blips ? 1 : 0) << "\n"
