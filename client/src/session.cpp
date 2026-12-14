@@ -261,6 +261,8 @@ void Session::tick(IGame& game, double now)
     const LocalPlayer me = game.read_local();
     if (!me.valid)
         return;
+    if (me.shot)
+        ++shots_fired_;
 
     ++perf_ticks_;
     look_reads_this_tick_ = 0;
@@ -734,6 +736,14 @@ void Session::send_local_state(IGame&, const LocalPlayer& me, double now)
     s.flags = static_cast<uint8_t>((me.flags & ~kPfWorldFollower) | (world_follower_ ? kPfWorldFollower : 0));
     s.model = me.model;
     s.health = me.health;
+    s.weapon = me.weapon;
+    s.action = me.action;
+    // Fists: only while we really hit another player (being hit by a copy
+    // must not make our copy swing back on their screen).
+    if (now - last_melee_hit_ms_ < 1200 && !(me.action & kActArmed))
+        s.action |= kActMelee;
+    s.aim = finite(me.aim) ? me.aim : me.pos;
+    s.shots = shots_fired_;
     if (me.vehicle.valid()) {
         if (const NetVehicle* v = vehicle_by_entity(me.vehicle)) {
             s.vehicle = v->net_id;
@@ -1082,6 +1092,7 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
         }
         update_remote_motion(game, r, *sample, now);
         update_fight(game, r, *sample, now);
+        update_hands(game, r, *sample, me, now);
         update_dress(game, r, now);
         update_body(game, r, now);
     }
@@ -1248,6 +1259,8 @@ void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s_
         return;
     }
 
+    if (r.fighting && err < 3.f)
+        return;     // the fight task moves it
     const float speed = length2d(s.vel);
     if (speed > 0.3f) {
         float blend = 1.f;
@@ -1308,6 +1321,8 @@ void Session::update_fight(IGame& game, Remote& r, const PlayerState& s, double 
     // PC sees the car): only shots count from inside a car.
     if (me.valid && me.vehicle.valid() && dmg < 25)
         return;
+    if (dmg < 25)
+        last_melee_hit_ms_ = now;
     r.hit_combo = now - r.last_hit_sent_ms < 2500 ? r.hit_combo + 1 : 1;
     r.last_hit_sent_ms = now;
     PlayerHit h;
@@ -1321,6 +1336,55 @@ void Session::update_fight(IGame& game, Remote& r, const PlayerState& s, double 
         h.flags |= kHitKnockDown;
     h.from = me.valid ? me.pos : Vec3f{};
     net_->send(h);
+}
+
+// What the other player does with their hands, on their copy: the weapon in
+// hand, facing where they aim, their shots (seen, harmless here), and a fist
+// fight against us while they hit us.
+void Session::update_hands(IGame& game, Remote& r, const PlayerState& s, const LocalPlayer& me, double now)
+{
+    if (!r.ped.valid() || s.vehicle != kNoVehicle || (s.flags & (kPfDead | kPfRagdoll)))
+        return;
+    if ((!r.weapon_known || s.weapon != r.weapon_held) && now >= r.weapon_retry_ms) {
+        const int res = game.ped_hold_weapon(r.ped, s.weapon);
+        if (res > 0) {
+            r.weapon_held = s.weapon;
+            r.weapon_known = true;
+        } else {
+            r.weapon_retry_ms = now + (res < 0 ? 10000 : 700);
+        }
+    }
+    // Shots: the count went up since the last look.
+    if (!r.shots_init) {
+        r.shots_seen = s.shots;
+        r.shots_init = true;
+    }
+    const uint8_t fired = static_cast<uint8_t>(s.shots - r.shots_seen);
+    r.shots_seen = s.shots;
+    for (int i = 0; i < std::min<int>(fired, 3); ++i)
+        game.ped_show_shot(r.ped, s.aim, s.weapon);
+    // Fists against us.
+    const bool melee = (s.action & kActMelee) && me.ped.valid() && r.distance >= 0.f && r.distance < 6.f;
+    if (melee) {
+        if (!r.fighting)
+            game.ped_fight(r.ped, me.ped, true);
+        r.fighting = true;
+        r.fight_until_ms = now + 1500;
+    } else if (r.fighting && now > r.fight_until_ms) {
+        game.ped_fight(r.ped, me.ped, false);
+        r.fighting = false;
+        r.standing = false;
+        r.last_task_ms = -1e9;
+    }
+    // Aiming while standing: turn to where they aim.
+    if (!r.fighting && (s.action & (kActAiming | kActShooting)) && length2d(s.vel) < 0.3f && now - r.last_face_ms > 250) {
+        const Vec3f d = s.aim - s.pos;
+        if (length2d(d) > 0.5f) {
+            game.ped_stand_still(r.ped, std::atan2(-d.x, d.y));
+            r.standing = true;
+            r.last_face_ms = now;
+        }
+    }
 }
 
 void Session::on_player_hit(IGame& game, const PlayerHit& h)

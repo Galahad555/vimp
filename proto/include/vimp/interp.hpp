@@ -60,6 +60,9 @@ inline PlayerState blend(const PlayerState& a, const PlayerState& b, float t)
     out.pos = lerp(a.pos, b.pos, t);
     out.vel = lerp(a.vel, b.vel, t);
     out.heading = lerp_angle_rad(a.heading, b.heading, t);
+    out.aim = lerp(a.aim, b.aim, t);
+    // Shots counted up to the later sample are fired once it is reached.
+    out.shots = a.shots;
     return out;
 }
 

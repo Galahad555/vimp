@@ -44,6 +44,11 @@ public:
 
     std::string tag;
     bool verbose = false;
+    // The local player's hands (tests set these).
+    uint32_t my_weapon = 0;
+    uint8_t my_action = 0;
+    Vec3f my_aim;
+    bool my_shot = false;   // one shot, read once
     std::map<uint64_t, Ent> ents;
     uint64_t next_id = 100;
     uint64_t player_id = 0;
@@ -129,6 +134,11 @@ public:
         lp.vel = e.vel;
         lp.model = e.model;
         lp.flags = static_cast<uint8_t>((e.ragdoll ? kPfRagdoll : 0) | (e.dead ? kPfDead : 0));
+        lp.weapon = my_weapon;
+        lp.action = my_action;
+        lp.aim = my_aim;
+        lp.shot = my_shot;
+        my_shot = false;
         if (e.in_vehicle && ents.count(e.in_vehicle)) {
             lp.vehicle = ref(e.in_vehicle);
             lp.seat = e.seat;
@@ -357,6 +367,22 @@ public:
             return 0;
         --e->hits_pending;
         return 10;
+    }
+    std::map<uint64_t, uint32_t> held;          // ped -> weapon
+    std::vector<std::pair<uint64_t, Vec3f>> shots_shown;
+    std::map<uint64_t, uint64_t> fighting;      // ped -> target
+    int ped_hold_weapon(EntityRef p, uint32_t w) override
+    {
+        held[id_of(p)] = w;
+        return 1;
+    }
+    void ped_show_shot(EntityRef p, Vec3f target, uint32_t) override { shots_shown.push_back({id_of(p), target}); }
+    void ped_fight(EntityRef p, EntityRef target, bool on) override
+    {
+        if (on)
+            fighting[id_of(p)] = id_of(target);
+        else
+            fighting.erase(id_of(p));
     }
     struct TakenHit {
         int damage;

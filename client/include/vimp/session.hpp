@@ -170,6 +170,15 @@ private:
         double last_hit_sent_ms = -1e9;
         int hit_combo = 0;            // our hits in a row (every 3rd knocks down)
         bool was_ragdoll = false;     // their kPfRagdoll last tick
+        // hands
+        uint32_t weapon_held = 0;
+        bool weapon_known = false;
+        double weapon_retry_ms = 0;
+        uint8_t shots_seen = 0;
+        bool shots_init = false;
+        bool fighting = false;
+        double fight_until_ms = 0;
+        double last_face_ms = 0;
     };
     struct NetVehicle {
         uint16_t net_id = 0;
@@ -311,6 +320,9 @@ private:
     void update_fight(IGame& game, Remote& r, const PlayerState& s, double now);
     void on_player_hit(IGame& game, const PlayerHit& h);
     double last_seat_redirect_ms_ = -1e9;
+    void update_hands(IGame& game, Remote& r, const PlayerState& s, const LocalPlayer& me, double now);
+    uint8_t shots_fired_ = 0;          // our shots so far (wraps)
+    double last_melee_hit_ms_ = -1e9;  // we last hit another player with fists
     int look_reads_this_tick_ = 0;
     int look_applies_this_tick_ = 0;
     void despawn_world_ped(IGame& game, WorldPed& p);

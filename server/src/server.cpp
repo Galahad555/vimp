@@ -445,6 +445,8 @@ void Server::handle_player_state(PlayerSlot& from, PlayerState m)
     if (!finite(m.pos) || !finite(m.vel) || !std::isfinite(m.heading))
         return;
     m.id = from.id;
+    if (!finite(m.aim))
+        m.aim = m.pos;
     const float speed = length(m.vel);
     const float limit = m.vehicle != kNoVehicle ? cfg_.max_speed_vehicle : cfg_.max_speed_on_foot;
     if (speed > limit)

@@ -35,6 +35,12 @@ struct LocalPlayer {
     EntityRef vehicle;            // invalid when on foot
     int seat = -2;                // -1 driver, 0.. passenger, -2 none
     uint64_t vehicle_model = 0;
+
+    // Hands.
+    uint32_t weapon = 0;          // weapon held (game hash; 0 = unknown)
+    uint8_t action = 0;           // ActionFlags: aiming, shooting, armed (melee is set by the session)
+    Vec3f aim;                    // the point aimed / shot at
+    bool shot = false;            // fired this frame
 };
 
 struct VehicleRead {
@@ -157,6 +163,13 @@ public:
     // the local player hit it since the last call (0 = no; else a damage
     // guess), and a hit taken by the local player from another player's copy.
     virtual void make_hittable(EntityRef ped) = 0;
+    // Another player's copy: hold a weapon (1 = holding it, 0 = on its way,
+    // -1 = this game won't give it), show one shot toward target (a bullet
+    // that hurts nobody), and fight target with fists (no damage: the real
+    // damage comes from the other PC) or stop fighting.
+    virtual int ped_hold_weapon(EntityRef ped, uint32_t weapon) = 0;
+    virtual void ped_show_shot(EntityRef ped, Vec3f target, uint32_t weapon) = 0;
+    virtual void ped_fight(EntityRef ped, EntityRef target, bool on) = 0;
     virtual int hit_by_local_player(EntityRef ped) = 0;
     virtual void take_hit(int damage, EntityRef attacker, bool knock_down) = 0;
 

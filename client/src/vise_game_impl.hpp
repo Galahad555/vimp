@@ -63,6 +63,12 @@ public:
     int seat_ped_is_entering(EntityRef ped) override;
     void ped_enter_vehicle(EntityRef ped, EntityRef vehicle, int seat) override;
     void make_hittable(EntityRef ped) override;
+    int ped_hold_weapon(EntityRef ped, uint32_t weapon) override;
+    void ped_show_shot(EntityRef ped, Vec3f target, uint32_t weapon) override;
+    void ped_fight(EntityRef ped, EntityRef target, bool on) override;
+    // Logs the bytes the animation copy will hook (read only).
+    void log_pose_probe();
+    void read_hands(vise::NativeHandle ped, LocalPlayer& lp);
     int hit_by_local_player(EntityRef ped) override;
     void take_hit(int damage, EntityRef attacker, bool knock_down) override;
     void drive_vehicle(EntityRef vehicle, Vec3f pos, Vec3f rot, Vec3f vel, bool teleport) override;
@@ -96,6 +102,9 @@ private:
     vise::game::NativeInvoker inv_;
     LogSink sink_;
     uint64_t create_ped_hash_ = 0;
+    uint64_t give_weapon_item_hash_ = 0;
+    std::map<std::pair<uint64_t, uint32_t>, int> weapon_gives_; // (ped, weapon) -> tries
+    std::map<uint64_t, bool> no_damage_peds_;
     uint64_t create_vehicle_hash_ = 0;
     uint64_t outfit_item_hash_ = 0;    // VISE::_GET_OUTFIT_COLLECTION_ITEM
     uint64_t outfit_load_hash_ = 0;    // VISE::_LOAD_OUTFIT_COLLECTION

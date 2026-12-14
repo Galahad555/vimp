@@ -18,7 +18,7 @@
 
 namespace vimp {
 
-inline constexpr uint16_t kProtocolVersion = 6;
+inline constexpr uint16_t kProtocolVersion = 7;
 inline constexpr uint16_t kDefaultPort = 7777;
 inline constexpr std::size_t kMaxNameLen = 24;
 inline constexpr std::size_t kMaxChatLen = 160;
@@ -134,6 +134,20 @@ struct PlayerState {
     int8_t seat = -2;              // -1 driver, 0.. passengers, -2 none
     uint64_t model = 0;            // player's ped model (64-bit key), informational in v1
     uint8_t health = 100;          // 0..100
+    // Hands: the weapon held (game hash, 0 = unknown), what the player does
+    // with it (ActionFlags), where they aim, and a count of shots fired.
+    uint32_t weapon = 0;
+    uint8_t action = 0;
+    Vec3f aim;
+    uint8_t shots = 0;
+};
+
+// PlayerState::action bits.
+enum ActionFlags : uint8_t {
+    kActAiming = 1 << 0,
+    kActShooting = 1 << 1,
+    kActMelee = 1 << 2,        // in a fist fight / swinging a melee weapon
+    kActArmed = 1 << 3,        // holds a gun (not fists or a melee weapon)
 };
 
 // Client -> server. "I am driving this car; make it networked or give it to me".
@@ -438,6 +452,10 @@ inline void write_body(Writer& w, const PlayerState& m)
     w.i8(m.seat);
     w.u64(m.model);
     w.u8(m.health);
+    w.u32(m.weapon);
+    w.u8(m.action);
+    w.vec(m.aim);
+    w.u8(m.shots);
 }
 inline void read_body(Reader& r, PlayerState& m)
 {
@@ -451,6 +469,10 @@ inline void read_body(Reader& r, PlayerState& m)
     m.seat = r.i8();
     m.model = r.u64();
     m.health = r.u8();
+    m.weapon = r.u32();
+    m.action = r.u8();
+    m.aim = r.vec();
+    m.shots = r.u8();
 }
 inline void write_body(Writer& w, const VehicleClaim& m)
 {

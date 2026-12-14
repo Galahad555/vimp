@@ -33,6 +33,37 @@ EntityRef R(NativeHandle h) { return {h.lo, h.hi}; }
 vise::Vec3 V(Vec3f v) { return {v.x, v.y, v.z}; }
 Vec3f F(vise::Vec3 v) { return {v.x, v.y, v.z}; }
 
+std::string hex32(uint32_t v)
+{
+    char b[16];
+    std::snprintf(b, sizeof b, "0x%08X", v);
+    return b;
+}
+std::string hex64(uint64_t v)
+{
+    char b[24];
+    std::snprintf(b, sizeof b, "0x%llX", static_cast<unsigned long long>(v));
+    return b;
+}
+
+// Copies code bytes for the log; 0 when the memory can't be read.
+int read_code_bytes(uint64_t addr, uint8_t* out, int n)
+{
+#if defined(_MSC_VER)
+    __try {
+        std::memcpy(out, reinterpret_cast<const void*>(addr), static_cast<size_t>(n));
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+#else
+    (void)addr;
+    (void)out;
+    (void)n;
+    return 0;
+#endif
+}
+
 bool contains(const std::vector<EntityRef>& v, EntityRef e) { return std::find(v.begin(), v.end(), e) != v.end(); }
 
 // Reads the script array that PED::GET_PED_NEARBY_PEDS / _VEHICLES write a pointer
@@ -103,6 +134,10 @@ void ViseGame::resolve_custom_natives()
     h = 0;
     if (host_.resolve_native_name("VISE::_LOAD_OUTFIT_COLLECTION", &h) == VISE_OK)
         outfit_load_hash_ = h;
+    h = 0;
+    if (host_.resolve_native_name("WEAPON::_GIVE_WEAPON_ITEM_TO_PED", &h) == VISE_OK)
+        give_weapon_item_hash_ = h;
+    log_pose_probe();
     log(LogLevel::Info, std::string("VISE::_CREATE_PED ") + (create_ped_hash_ ? "available" : "NOT available") +
                             ", VISE::_CREATE_VEHICLE " + (create_vehicle_hash_ ? "available" : "NOT available") +
                             ", outfits (_GET_OUTFIT_COLLECTION_ITEM / _LOAD_OUTFIT_COLLECTION) " +
@@ -173,9 +208,152 @@ LocalPlayer ViseGame::read_local()
             lp.flags |= kPfEnteringVehicle;
         }
     }
+    read_hands(ped, lp);
     lp.valid = true;
     return lp;
 }
+
+namespace {
+constexpr uint32_t kWeaponUnarmed = 0xA2719263u;   // WEAPON_UNARMED (VISE weapon notes)
+constexpr uint32_t kSlotNone = 0xA1212100u;        // SLOTID_NONE
+}
+
+// What the player does with their hands: weapon, aiming, shooting, where.
+void ViseGame::read_hands(NativeHandle ped, LocalPlayer& lp)
+{
+    alignas(16) uint64_t w[2] = {};
+    if (inv_.call<bool>(N::WEAPON::GET_CURRENT_PED_WEAPON, ped, reinterpret_cast<uint64_t>(&w[0]), int32_t{0}, false))
+        lp.weapon = static_cast<uint32_t>(w[0]);
+    if (inv_.call<bool>(N::WEAPON::IS_PED_ARMED, ped, int32_t{4}))   // 4 = guns
+        lp.action |= kActArmed;
+    const auto player = inv_.call<uint64_t>(N::PLAYER::PLAYER_ID);
+    if (inv_.call<bool>(N::PED::_IS_PED_AIMING, ped) ||
+        inv_.call<bool>(N::PLAYER::IS_PLAYER_FREE_AIMING, static_cast<int32_t>(player & 0xFF)))
+        lp.action |= kActAiming;
+    lp.shot = inv_.call<bool>(N::PED::IS_PED_SHOOTING, ped);
+    if (lp.shot)
+        lp.action |= kActShooting;
+    // Aim point: 40 m along the camera, or where the last bullet landed.
+    const Vec3f cam = F(inv_.call<vise::Vec3>(N::CAMERA::GET_GAMEPLAY_CAM_COORD));
+    const Vec3f rot = F(inv_.call<vise::Vec3>(N::CAMERA::GET_GAMEPLAY_CAM_ROT, int32_t{2}));   // radians
+    if (finite(cam) && finite(rot)) {
+        const Vec3f dir{-std::sin(rot.z) * std::cos(rot.x), std::cos(rot.z) * std::cos(rot.x), std::sin(rot.x)};
+        lp.aim = cam + dir * 40.f;
+    } else {
+        lp.aim = lp.pos;
+    }
+    if (lp.shot) {
+        alignas(16) vise::Vec3 impact{};
+        if (inv_.call<bool>(N::WEAPON::GET_PED_LAST_WEAPON_IMPACT_COORD, ped, reinterpret_cast<uint64_t>(&impact))) {
+            const Vec3f im = F(impact);
+            if (finite(im) && length(im - lp.pos) < 300.f && length(im) > 1.f)
+                lp.aim = im;
+        }
+    }
+}
+
+int ViseGame::ped_hold_weapon(EntityRef ped, uint32_t weapon)
+{
+    const auto h = H(ped);
+    const uint32_t want = weapon ? weapon : kWeaponUnarmed;
+    inv_.call<void>(N::WEAPON::SET_CURRENT_PED_WEAPON, h, want, true, int32_t{0}, false, false, int32_t{0});
+    alignas(16) uint64_t w[2] = {};
+    inv_.call<bool>(N::WEAPON::GET_CURRENT_PED_WEAPON, h, reinterpret_cast<uint64_t>(&w[0]), int32_t{0}, false);
+    if (static_cast<uint32_t>(w[0]) == want || want == kWeaponUnarmed)
+        return 1;
+    // Not in its inventory: hand it over, then equip it on a later call.
+    int& tries = weapon_gives_[{ped.lo, want}];
+    if (tries >= 3 || !give_weapon_item_hash_) {
+        if (tries == 3) {
+            ++tries;
+            log(LogLevel::Warn, "copy could not get weapon " + hex32(want) + " (holds " +
+                                    hex32(static_cast<uint32_t>(w[0])) + ")");
+        }
+        return -1;
+    }
+    ++tries;
+    log(LogLevel::Info, "giving weapon " + hex32(want) + " to a player copy (try " + std::to_string(tries) + ")");
+    // (ped, weapon hash, slot, u64, i32) per the VISE verified list.
+    (void)inv_.try_call<uint64_t>(give_weapon_item_hash_, h, want, kSlotNone, uint64_t{0}, int32_t{0});
+    return 0;
+}
+
+void ViseGame::ped_show_shot(EntityRef ped, Vec3f target, uint32_t weapon)
+{
+    // A bullet owned by nobody, with no damage, from just in front of the copy:
+    // it is seen and heard but hurts nobody (VISE notes); the real damage
+    // comes from the shooter's PC.
+    const auto h = H(ped);
+    const Vec3f p = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, true));
+    if (!finite(p) || !finite(target))
+        return;
+    const Vec3f chest = p + Vec3f{0.f, 0.f, 0.45f};
+    Vec3f dir = target - chest;
+    const float len = length(dir);
+    if (len < 1.f)
+        return;
+    dir = dir * (1.f / len);
+    const Vec3f from = chest + dir * 0.9f;
+    inv_.call<void>(N::MISC::SHOOT_SINGLE_BULLET_BETWEEN_COORDS, V(from), V(target), int32_t{0}, true,
+                    weapon ? weapon : kWeaponUnarmed, NativeHandle{}, true, -1.f, false);
+}
+
+void ViseGame::ped_fight(EntityRef ped, EntityRef target, bool on)
+{
+    const auto h = H(ped);
+    if (!on) {
+        inv_.call<void>(N::TASK::CLEAR_PED_TASKS, h, false, false);
+        return;
+    }
+    if (!no_damage_peds_[ped.lo]) {
+        // Its blows do nothing here: the other PC sends the real hits.
+        for (int32_t t = 0; t <= 18; ++t)
+            inv_.call<void>(N::PED::_SET_DAMAGE_MODIFIER_FOR_DAMAGE_TYPE, h, t, 0.f);
+        no_damage_peds_[ped.lo] = true;
+    }
+    // (ped, target, combat flags, threat flags, duration ms, p5): 8 cells.
+    inv_.call<void>(N::TASK::TASK_COMBAT_PED, h, H(target), uint32_t{0}, int32_t{16}, int32_t{4000}, int32_t{0});
+}
+
+// The animation copy hooks the game's pose pass. Before writing any hook,
+// log the first bytes of the functions it needs (from the VISE skeleton
+// notes for 1.0.2.1), so the hook can be checked against the real code.
+void ViseGame::log_pose_probe()
+{
+    vise_target_image_info_v1 info{};
+    info.size = sizeof(info);
+    if (host_.target_image(&info) != VISE_OK || info.base_address == 0) {
+        log(LogLevel::Info, "pose probe: no game image info");
+        return;
+    }
+    log(LogLevel::Info, "pose probe: image base " + hex64(info.base_address) + " size " + hex64(info.image_size) +
+                            " stamp " + hex32(info.coff_timestamp) + " build " +
+                            std::string(info.build.data ? info.build.data : "", info.build.data ? info.build.len : 0));
+    struct Probe {
+        const char* name;
+        uint64_t rva;
+    };
+    static constexpr Probe probes[] = {
+        {"eval_pose", 0x04DA5740}, {"bone_local", 0x04DA5A80}, {"ped_skeleton_of", 0x04E258A0},
+        {"ped_skeleton_inner", 0x04E258F0}, {"cloth_job", 0x048B0590},
+    };
+    for (const auto& p : probes) {
+        if (p.rva + 64 > info.image_size)
+            continue;
+        uint8_t bytes[64];
+        const int n = read_code_bytes(info.base_address + p.rva, bytes, 64);
+        std::string hex;
+        for (int i = 0; i < n; ++i) {
+            static const char* d = "0123456789abcdef";
+            hex += d[bytes[i] >> 4];
+            hex += d[bytes[i] & 15];
+            hex += ' ';
+        }
+        log(LogLevel::Info, std::string("pose probe ") + p.name + " +" + hex32(static_cast<uint32_t>(p.rva)) + ": " +
+                                (n > 0 ? hex : std::string("unreadable")));
+    }
+}
+
 
 bool ViseGame::entity_exists(EntityRef e)
 {
