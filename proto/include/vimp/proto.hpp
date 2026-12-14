@@ -18,7 +18,7 @@
 
 namespace vimp {
 
-inline constexpr uint16_t kProtocolVersion = 3;
+inline constexpr uint16_t kProtocolVersion = 4;
 inline constexpr uint16_t kDefaultPort = 7777;
 inline constexpr std::size_t kMaxNameLen = 24;
 inline constexpr std::size_t kMaxChatLen = 160;
@@ -77,6 +77,15 @@ enum PlayerFlags : uint8_t {
     kPfDucking = 1 << 4,
     kPfDead = 1 << 5,
     kPfEnteringVehicle = 1 << 6,
+    // Another player nearby is in charge of the world here: this player hides
+    // their own traffic and shows that player's cars instead.
+    kPfWorldFollower = 1 << 7,
+};
+
+// What a networked vehicle is.
+enum VehicleKind : uint8_t {
+    kVehPlayer = 0,  // a car a player drives or drove
+    kVehWorld = 1,   // traffic or a parked car shared by the player in charge of the area
 };
 
 // Client -> server. First message after connecting.
@@ -130,6 +139,8 @@ struct VehicleClaim {
     Vec3f pos;
     Vec3f rot;                     // radians, rotation order 2 (game default); z = heading
     uint8_t color_primary = 0;     // reserved for later
+    uint8_t kind = kVehPlayer;
+    uint64_t driver_model = 0;     // world cars: the model of the person driving it (0 = empty)
 };
 
 // Server -> clients. A networked vehicle exists. Sent to everyone, including the owner;
@@ -141,6 +152,8 @@ struct VehicleSpawn {
     uint64_t model = 0;
     Vec3f pos;
     Vec3f rot;
+    uint8_t kind = kVehPlayer;
+    uint64_t driver_model = 0;
 };
 
 // Owner -> server -> others.
@@ -381,6 +394,8 @@ inline void write_body(Writer& w, const VehicleClaim& m)
     w.vec(m.pos);
     w.vec(m.rot);
     w.u8(m.color_primary);
+    w.u8(m.kind);
+    w.u64(m.driver_model);
 }
 inline void read_body(Reader& r, VehicleClaim& m)
 {
@@ -390,6 +405,8 @@ inline void read_body(Reader& r, VehicleClaim& m)
     m.pos = r.vec();
     m.rot = r.vec();
     m.color_primary = r.u8();
+    m.kind = r.u8();
+    m.driver_model = r.u64();
 }
 inline void write_body(Writer& w, const VehicleSpawn& m)
 {
@@ -399,6 +416,8 @@ inline void write_body(Writer& w, const VehicleSpawn& m)
     w.u64(m.model);
     w.vec(m.pos);
     w.vec(m.rot);
+    w.u8(m.kind);
+    w.u64(m.driver_model);
 }
 inline void read_body(Reader& r, VehicleSpawn& m)
 {
@@ -408,6 +427,8 @@ inline void read_body(Reader& r, VehicleSpawn& m)
     m.model = r.u64();
     m.pos = r.vec();
     m.rot = r.vec();
+    m.kind = r.u8();
+    m.driver_model = r.u64();
 }
 inline void write_body(Writer& w, const VehicleState& m)
 {

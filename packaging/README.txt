@@ -57,7 +57,7 @@ Your character (clothes and look)
     plugins\modmee_core\modmee_core.dll with the ones from modmee-vimp. Every player
     who wants their body to show (and who wants to see the others') needs it.
     Face sliders, hair colour and voice are not sent yet.
-  - Everyone needs the same vimp version (0.4.2).
+  - Everyone needs the same vimp version (0.5.0).
   - To test it alone: the bot dresses like you and copies your body. If you change, type !outfit.
 
 Play on LAN (no port forwarding)
@@ -74,8 +74,11 @@ Play on LAN (no port forwarding)
        (e.g. 192.168.100.4:7800) if the host changed the port.
   - When you join you appear next to the host. Later, in the chat: /tp takes you next to
     the host and /tp NAME next to that player.
-  - Each PC has its own world: parked cars and people on the street are not the same
-    for everyone. What does look the same: the players, their cars, the time and the weather.
+  - Shared world (cars): when you are near another player, the one who was there first is
+    in charge of the area. Their traffic and parked cars show up on everyone's screen
+    (with the same driver), and the others' games stop making their own traffic there.
+    Far from everyone, you have your own traffic as usual. Pedestrians are still
+    different on each PC (that comes next).
   - T opens the chat (or the key you pick), Enter sends it, Esc closes it.
 
 Test alone, with a bot

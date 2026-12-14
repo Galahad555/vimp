@@ -330,7 +330,7 @@ void Server::handle_hello(PlayerSlot& from, const Hello& m)
             send_to(from.peer, *p.body);
     }
     for (const auto& [id, v] : vehicles_)
-        send_to(from.peer, VehicleSpawn{v.net_id, v.owner, 0, v.model, v.pos, v.rot});
+        send_to(from.peer, VehicleSpawn{v.net_id, v.owner, 0, v.model, v.pos, v.rot, v.kind, v.driver_model});
     if (world_)
         send_to(from.peer, *world_);
 
@@ -372,12 +372,15 @@ void Server::handle_vehicle_claim(PlayerSlot& from, const VehicleClaim& m)
         return;
     if (m.net_id == kNoVehicle) {
         // A car from this player's world becomes networked. Enforce a per-player cap by
-        // dropping their oldest empty vehicle.
+        // dropping their oldest empty vehicle. Players' cars and shared traffic
+        // have separate caps.
+        const uint8_t kind = m.kind == kVehWorld ? kVehWorld : kVehPlayer;
         std::vector<uint16_t> owned;
         for (const auto& [id, v] : vehicles_)
-            if (v.owner == from.id)
+            if (v.owner == from.id && v.kind == kind)
                 owned.push_back(id);
-        while (owned.size() >= cfg_.max_vehicles_per_player) {
+        const std::size_t cap = kind == kVehWorld ? cfg_.max_world_vehicles_per_player : cfg_.max_vehicles_per_player;
+        while (owned.size() >= cap) {
             auto victim = std::find_if(owned.begin(), owned.end(), [&](uint16_t id) {
                 for (const auto& [pid, p] : players_)
                     if (p.last_state && p.last_state->vehicle == id)
@@ -399,12 +402,14 @@ void Server::handle_vehicle_claim(PlayerSlot& from, const VehicleClaim& m)
         v.model = m.model;
         v.pos = m.pos;
         v.rot = m.rot;
+        v.kind = kind;
+        v.driver_model = kind == kVehWorld ? m.driver_model : 0;
         v.created_ms = v.last_update_ms = now_ms();
         {
             std::lock_guard<std::mutex> lk(mu_);
             vehicles_[id] = v;
         }
-        broadcast(VehicleSpawn{id, from.id, m.local_key, m.model, m.pos, m.rot});
+        broadcast(VehicleSpawn{id, from.id, m.local_key, m.model, m.pos, m.rot, v.kind, v.driver_model});
         log(from.name + " registered vehicle " + std::to_string(id));
         return;
     }

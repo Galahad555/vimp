@@ -482,6 +482,67 @@ static void test_session(uint16_t port, bool verbose)
     server2.stop();
 }
 
+// Shared world: B joins next to A, so A (there first) is in charge. B hides its
+// own traffic and shows A's cars, driver included; far apart, each has their own.
+static void test_world_share(uint16_t port, bool verbose)
+{
+    ServerConfig scfg;
+    scfg.port = port;
+    scfg.lan_discovery = false;
+    scfg.name = "World";
+    Server server(scfg, verbose ? LogFn([](const std::string& s) { std::printf("  [server] %s\n", s.c_str()); })
+                                : LogFn{});
+    CHECK(server.start_async());
+    SessionConfig ca;
+    ca.name = "Ann";
+    SessionConfig cb;
+    cb.name = "Bob";
+    Rig rig(ca, cb);
+    rig.ga.verbose = rig.gb.verbose = verbose;
+
+    const uint64_t taxi = 0x7A71, cabbie = 0x0CAB, b_traffic = 0xB0B;
+    FakeGame::Ent t;
+    t.vehicle = true;
+    t.model = taxi;
+    t.driver_model = cabbie;
+    t.pos = rig.ga.me().pos + Vec3f{12, 0, 0};
+    const uint64_t taxi_id = rig.ga.add(t);
+    FakeGame::Ent own;
+    own.vehicle = true;
+    own.model = b_traffic;
+    own.pos = rig.gb.me().pos + Vec3f{5, 5, 0};
+    rig.gb.add(own);
+
+    rig.a.connect("127.0.0.1", port);
+    CHECK(rig.wait(3000, [&] { return rig.a.state() == SessionState::Online; }));
+    rig.b.connect("127.0.0.1", port);
+    // B follows A: its own traffic goes, A's taxi shows up with its driver in it.
+    CHECK(rig.wait(8000, [&] {
+        const auto cars = rig.gb.vehicles_with_model(taxi);
+        const auto drivers = rig.gb.peds_with_model(cabbie);
+        return cars.size() == 1 && drivers.size() == 1 && rig.gb.ents[drivers[0]].in_vehicle == cars[0];
+    }));
+    CHECK_MSG(rig.gb.vehicles_with_model(b_traffic).empty(), "B still has its own traffic");
+    CHECK(rig.gb.suppressed_frames > 0);
+    CHECK(rig.ga.suppressed_frames == 0);
+    CHECK_MSG(rig.ga.vehicles_with_model(taxi).size() == 1, "A has %zu taxis", rig.ga.vehicles_with_model(taxi).size());
+    std::printf("  B shows A's taxi with its driver; B's own traffic is gone\n");
+
+    // B goes far away: back to its own world, the copy goes, A keeps its taxi.
+    rig.gb.me().pos = Vec3f{1500, 0, 10};
+    CHECK(rig.wait(6000, [&] { return rig.gb.vehicles_with_model(taxi).empty() && rig.gb.peds_with_model(cabbie).empty(); }));
+    const int frames = rig.gb.suppressed_frames;
+    rig.run(500);
+    CHECK_MSG(rig.gb.suppressed_frames == frames, "B still hides its traffic far away");
+    CHECK(rig.ga.ents.count(taxi_id) == 1);
+    std::printf("  far apart: each has their own traffic again\n");
+
+    rig.a.disconnect(&rig.ga, "end");
+    rig.b.disconnect(&rig.gb, "end");
+    server.stop_async();
+    server.stop();
+}
+
 int main(int argc, char** argv)
 {
     const std::string which = argc > 1 ? argv[1] : "all";
@@ -512,6 +573,7 @@ int main(int argc, char** argv)
     run("discovery", [&] { test_discovery(port); });
     run("reject", [&] { test_reject(static_cast<uint16_t>(port + 10)); });
     run("session", [&] { test_session(static_cast<uint16_t>(port + 20), verbose); });
+    run("world", [&] { test_world_share(static_cast<uint16_t>(port + 30), verbose); });
     std::printf(g_failures ? "%d failures\n" : "all OK\n", g_failures);
     return g_failures ? 1 : 0;
 }

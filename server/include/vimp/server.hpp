@@ -29,6 +29,7 @@ struct ServerConfig {
     float max_speed_on_foot = 60.f;  // m/s, anything above is treated as a teleport
     float max_speed_vehicle = 160.f; // m/s
     std::size_t max_vehicles_per_player = 6;
+    std::size_t max_world_vehicles_per_player = 48;  // traffic shared by the player in charge of an area
     bool lan_discovery = true;       // answer LAN searches
     uint16_t discovery_port = kDiscoveryPort;
 };
@@ -78,6 +79,8 @@ private:
         uint64_t model = 0;
         Vec3f pos;
         Vec3f rot;
+        uint8_t kind = kVehPlayer;
+        uint64_t driver_model = 0;
         uint32_t created_ms = 0;
         uint32_t last_update_ms = 0;
     };

@@ -53,6 +53,17 @@ struct ScreenPoint {
 
 enum class LogLevel { Debug, Info, Warn, Error };
 
+// A vehicle of the local world near the player.
+struct NearbyVehicle {
+    EntityRef entity;
+    uint64_t model = 0;
+    Vec3f pos;
+    Vec3f rot;
+    bool mission = false;        // created by a script (ours or the game's), not traffic
+    uint64_t driver_model = 0;   // 0 = nobody at the wheel
+    bool driver_is_player = false;
+};
+
 class IGame {
 public:
     virtual ~IGame() = default;
@@ -95,6 +106,13 @@ public:
     virtual VehicleRead read_vehicle(EntityRef vehicle) = 0;
     // Moves a vehicle we do not own: velocity every frame, position only when teleport.
     virtual void drive_vehicle(EntityRef vehicle, Vec3f pos, Vec3f rot, Vec3f vel, bool teleport) = 0;
+
+    // Traffic and parked cars around the local player (at most max).
+    virtual std::vector<NearbyVehicle> nearby_vehicles(int max) = 0;
+    // This frame the game makes no new traffic or parked cars (call every tick).
+    virtual void suppress_ambient_vehicles() = 0;
+    // Removes the traffic the game made so far (not mission / script cars).
+    virtual void clear_ambient_vehicles() = 0;
 
     // World.
     virtual std::optional<WorldState> read_world() = 0;

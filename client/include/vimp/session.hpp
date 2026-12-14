@@ -37,6 +37,14 @@ struct SessionConfig {
     bool sync_outfits = true;       // send my look and dress the others' copies in theirs
     bool use_player_model = false;  // build each copy from that player's own model (experimental)
     bool sync_bodies = true;        // Modmee bodies (size, skin, sliders)
+    // Shared world: near another player, the one who was there first is in
+    // charge of the area. They share their traffic and parked cars; the others
+    // hide their own and show those.
+    bool share_world = true;
+    float world_follow_enter_m = 80.f;   // closer than this to the player in charge: follow
+    float world_follow_leave_m = 140.f;  // further than this: back to your own world
+    float world_share_m = 150.f;         // cars this close to the player in charge are shared
+    int max_world_vehicles = 32;
     // One model per player for the copies, so a body put on "every ped of a model"
     // (Modmee) lands on one player's copy only. Rare adult models. The first
     // player you see gets the first one (the one tested most), and a model the
@@ -165,6 +173,14 @@ private:
         Vec3f rot;
         EntityRef entity;
         bool local_origin = false;   // this car came from our own world (we claimed it)
+        uint8_t kind = kVehPlayer;
+        uint64_t driver_model = 0;   // world cars: who drives it in the owner's world
+        bool used_by_player = false; // someone drove it: it stays shared like a player's car
+        bool moving = false;
+        // world cars of others: the person at the wheel of our copy
+        EntityRef driver;
+        enum class DriverSpawn { None, Requested, Ready, Failed } driver_spawn = DriverSpawn::None;
+        double driver_requested_ms = 0;
         InterpBuffer<VehicleState> buf;
         enum class Spawn { None, WaitModel, Requested, Ready } spawn = Spawn::None;
         double spawn_started_ms = 0;
@@ -232,8 +248,16 @@ private:
         EntityRef entity;
         uint64_t model = 0;
         double sent_ms = 0;
+        bool world = false;
     };
     std::map<uint32_t, PendingClaim> pending_claims_;
+    // shared world
+    bool world_follower_ = false;
+    double world_next_scan_ms_ = 0;
+    double world_next_cull_ms_ = 0;
+    void update_world_share(IGame& game, const LocalPlayer& me, double now);
+    void unshare_world_vehicles(const LocalPlayer& me, bool all);
+    void update_world_driver(IGame& game, NetVehicle& v, double now);
     uint32_t next_claim_key_ = 1;
 
     double last_send_ms_ = -1e9;

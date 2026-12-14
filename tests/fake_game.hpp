@@ -29,7 +29,8 @@ public:
         uint64_t in_vehicle = 0;
         int seat = -2;
         bool remote_setup = false;
-        bool scripted = false;
+        bool scripted = false;        // made by a script (mission entity), not traffic
+        uint64_t driver_model = 0;    // traffic: who drives it
         std::vector<uint64_t> outfit;
     };
 
@@ -149,6 +150,7 @@ public:
         e.model = model;
         e.pos = pos;
         e.heading = heading;
+        e.scripted = true;
         pending.push_back({3, {next_id++, e}});
         return 1;
     }
@@ -224,8 +226,40 @@ public:
         e.model = model;
         e.pos = pos;
         e.rot = {0, 0, heading};
+        e.scripted = true;
         pending.push_back({2, {next_id++, e}});
         return 1;
+    }
+    int suppressed_frames = 0;
+    int ambient_clears = 0;
+    std::vector<NearbyVehicle> nearby_vehicles(int max) override
+    {
+        std::vector<NearbyVehicle> out;
+        for (auto& [id, e] : ents) {
+            if (!e.vehicle || length(e.pos - me().pos) > 150.f || static_cast<int>(out.size()) >= max)
+                continue;
+            NearbyVehicle n;
+            n.entity = ref(id);
+            n.model = e.model;
+            n.pos = e.pos;
+            n.rot = e.rot;
+            n.mission = e.scripted || e.remote_setup;
+            n.driver_model = e.driver_model;
+            n.driver_is_player = me().in_vehicle == id && me().seat == -1;
+            out.push_back(n);
+        }
+        return out;
+    }
+    void suppress_ambient_vehicles() override { ++suppressed_frames; }
+    void clear_ambient_vehicles() override
+    {
+        ++ambient_clears;
+        for (auto it = ents.begin(); it != ents.end();) {
+            if (it->second.vehicle && !it->second.scripted && !it->second.remote_setup && me().in_vehicle != it->first)
+                it = ents.erase(it);
+            else
+                ++it;
+        }
     }
     EntityRef find_new_vehicle(uint64_t model, Vec3f pos, float radius, const std::vector<EntityRef>& exclude) override
     {

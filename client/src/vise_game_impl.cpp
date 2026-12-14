@@ -394,6 +394,49 @@ void ViseGame::setup_remote_vehicle(EntityRef e)
     inv_.call<void>(N::ENTITY::SET_ENTITY_INVINCIBLE, h, true);
 }
 
+std::vector<NearbyVehicle> ViseGame::nearby_vehicles(int max)
+{
+    std::vector<NearbyVehicle> out;
+    const auto me = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    alignas(16) uint64_t arr[4] = {};
+    inv_.call<void>(N::PED::GET_PED_NEARBY_VEHICLES, me, &arr[0]);
+    NativeHandle list[128];
+    const int n = read_entity_array(arr[0], list, 128);
+    for (int i = 0; i < n && static_cast<int>(out.size()) < max; ++i) {
+        const auto& h = list[i];
+        if (!h.valid() || !inv_.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, h))
+            continue;
+        NearbyVehicle v;
+        v.entity = R(h);
+        v.model = inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, h);
+        v.pos = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, true));
+        v.rot = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_ROTATION, h, int32_t{2}));
+        if (!finite(v.pos) || !finite(v.rot) || v.model == 0)
+            continue;
+        v.mission = inv_.call<bool>(N::ENTITY::IS_ENTITY_A_MISSION_ENTITY, h);
+        const auto driver = inv_.call<NativeHandle>(N::VEHICLE::GET_PED_IN_VEHICLE_SEAT, h, int32_t{-1});
+        if (driver.valid() && inv_.call<bool>(N::ENTITY::DOES_ENTITY_EXIST, driver)) {
+            v.driver_is_player = inv_.call<bool>(N::PED::IS_PED_A_PLAYER, driver);
+            v.driver_model = inv_.call<uint64_t>(N::ENTITY::GET_ENTITY_MODEL, driver);
+        }
+        out.push_back(v);
+    }
+    return out;
+}
+
+void ViseGame::suppress_ambient_vehicles()
+{
+    vise::game::Population pop(inv_);
+    pop.set_vehicle_density_this_frame(0.f);
+    pop.set_random_vehicle_density_this_frame(0.f);
+    pop.set_parked_vehicle_density_this_frame(0.f);
+}
+
+void ViseGame::clear_ambient_vehicles()
+{
+    vise::game::Population(inv_).clear_ambient_vehicle_population();
+}
+
 VehicleRead ViseGame::read_vehicle(EntityRef e)
 {
     VehicleRead r;

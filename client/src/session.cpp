@@ -266,6 +266,7 @@ void Session::tick(IGame& game, double now)
     timed("send state", [&] { send_local_state(game, me, now); });
     timed("read outfit", [&] { send_local_outfit(game, me, now); });
     timed("read body", [&] { send_local_body(game, now); });
+    timed("shared world", [&] { update_world_share(game, me, now); });
     timed("vehicles", [&] { update_vehicles(game, me, now); });
     timed("players", [&] { update_remotes(game, me, now); });
     update_goto(game, me, now);
@@ -312,6 +313,188 @@ void Session::update_goto(IGame& game, const LocalPlayer& me, double now)
     log(game, LogLevel::Info, "moved next to " + it->second.name);
     goto_host_ = false;
     goto_id_ = kNoPlayer;
+}
+
+// ---------------------------------------------------------------------------
+// Shared world (stage 1: cars)
+//
+// Near each other, the player who was there first (lowest id) is in charge of
+// the area. They share their traffic and parked cars as world vehicles; the
+// others stop their own traffic there and show those copies. Far from anyone,
+// every player has their own world as usual.
+
+void Session::update_world_share(IGame& game, const LocalPlayer& me, double now)
+{
+    if (!cfg_.share_world || state_ != SessionState::Online) {
+        world_follower_ = false;
+        return;
+    }
+    // Who is in charge here: the lowest id nearby that isn't following someone
+    // else itself.
+    uint16_t leader = kNoPlayer;
+    bool followers_near = false;
+    const float keep = world_follower_ ? cfg_.world_follow_leave_m : cfg_.world_follow_enter_m;
+    for (const auto& [id, r] : remotes_) {
+        const PlayerState* s = r.buf.latest();
+        if (!s)
+            continue;
+        const float d = dist(s->pos, me.pos);
+        if (id < my_id_ && !(s->flags & kPfWorldFollower) && d < keep && (leader == kNoPlayer || id < leader))
+            leader = id;
+        if ((s->flags & kPfWorldFollower) && d < cfg_.world_follow_leave_m)
+            followers_near = true;
+    }
+    const bool was = world_follower_;
+    world_follower_ = leader != kNoPlayer;
+
+    if (world_follower_) {
+        if (!was) {
+            unshare_world_vehicles(me, true);
+            game.clear_ambient_vehicles();
+            auto it = remotes_.find(leader);
+            log(game, LogLevel::Info, "shared world: following " + (it != remotes_.end() ? it->second.name : "?") + "'s traffic");
+        }
+        game.suppress_ambient_vehicles();
+        if (now >= world_next_cull_ms_) {
+            // What the game still made on its own (or had before) goes away.
+            world_next_cull_ms_ = now + 1500.0;
+            for (auto& nv : game.nearby_vehicles(64)) {
+                if (nv.mission || nv.driver_is_player || nv.entity == me.vehicle || vehicle_by_entity(nv.entity))
+                    continue;
+                EntityRef e = nv.entity;
+                game.delete_entity(e, true);
+            }
+        }
+        return;
+    }
+    if (was)
+        log(game, LogLevel::Info, "shared world: back to my own traffic");
+
+    if (!followers_near) {
+        unshare_world_vehicles(me, true);
+        return;
+    }
+    unshare_world_vehicles(me, false);
+    if (now < world_next_scan_ms_)
+        return;
+    world_next_scan_ms_ = now + 500.0;
+    int shared = 0;
+    for (const auto& [id, v] : vehicles_)
+        if (v.owner == my_id_ && v.kind == kVehWorld)
+            ++shared;
+    for (const auto& [key, c] : pending_claims_)
+        if (c.world)
+            ++shared;
+    for (auto& nv : game.nearby_vehicles(64)) {
+        if (shared >= cfg_.max_world_vehicles)
+            break;
+        if (nv.mission || nv.driver_is_player || nv.entity == me.vehicle || vehicle_by_entity(nv.entity))
+            continue;
+        if (dist(nv.pos, me.pos) > cfg_.world_share_m)
+            continue;
+        const bool pending = std::any_of(pending_claims_.begin(), pending_claims_.end(),
+                                         [&](const auto& kv) { return kv.second.entity == nv.entity; });
+        if (pending)
+            continue;
+        const uint32_t key = next_claim_key_++;
+        pending_claims_[key] = {nv.entity, nv.model, now, true};
+        VehicleClaim c{kNoVehicle, key, nv.model, nv.pos, nv.rot, 0};
+        c.kind = kVehWorld;
+        c.driver_model = nv.driver_model;
+        net_->send(c);
+        ++shared;
+    }
+}
+
+// Stops sharing our world cars: all of them, or the ones too far from us.
+// The cars stay in our world; the others' copies go away.
+void Session::unshare_world_vehicles(const LocalPlayer& me, bool all)
+{
+    std::vector<uint16_t> gone;
+    for (const auto& [id, v] : vehicles_) {
+        if (v.owner != my_id_ || v.kind != kVehWorld || v.used_by_player || me.vehicle == v.entity)
+            continue;
+        if (all || dist(v.pos, me.pos) > cfg_.world_share_m + 30.f)
+            gone.push_back(id);
+    }
+    for (uint16_t id : gone) {
+        net_->send(VehicleRemove{id});
+        vehicles_.erase(id);
+    }
+}
+
+// Our copy of someone's world car gets a person at the wheel, like theirs.
+void Session::update_world_driver(IGame& game, NetVehicle& v, double now)
+{
+    // A player drives it now: no made-up driver.
+    bool player_drives = false;
+    for (const auto& [id, r] : remotes_)
+        if (const PlayerState* s = r.buf.latest(); s && s->vehicle == v.net_id && s->seat == -1)
+            player_drives = true;
+    if (player_drives || v.driver_model == 0 || v.used_by_player) {
+        if (v.driver.valid()) {
+            if (game.entity_exists(v.driver))
+                game.delete_entity(v.driver, false);
+            v.driver = {};
+        }
+        if (player_drives || v.used_by_player)
+            v.driver_spawn = NetVehicle::DriverSpawn::Failed; // for good
+        return;
+    }
+    switch (v.driver_spawn) {
+    case NetVehicle::DriverSpawn::None: {
+        if (!game.model_valid(v.driver_model)) {
+            v.driver_spawn = NetVehicle::DriverSpawn::Failed;
+            return;
+        }
+        game.request_model(v.driver_model);
+        if (!game.model_loaded(v.driver_model))
+            return;
+        const Vec3f at = game.entity_pos(v.entity) + Vec3f{0.f, 0.f, 3.f};
+        const int rc = game.request_ped(v.driver_model, at, 0.f);
+        if (rc < 0)
+            v.driver_spawn = NetVehicle::DriverSpawn::Failed;
+        else if (rc > 0) {
+            v.driver_spawn = NetVehicle::DriverSpawn::Requested;
+            v.driver_requested_ms = now;
+        }
+        return;
+    }
+    case NetVehicle::DriverSpawn::Requested: {
+        if (now - v.driver_requested_ms > kSpawnFindTimeoutMs) {
+            v.driver_spawn = NetVehicle::DriverSpawn::Failed;
+            game.release_model(v.driver_model);
+            return;
+        }
+        std::vector<EntityRef> exclude;
+        for (const auto& [id, r] : remotes_)
+            if (r.ped.valid())
+                exclude.push_back(r.ped);
+        for (const auto& [id, o] : vehicles_)
+            if (o.driver.valid())
+                exclude.push_back(o.driver);
+        const EntityRef p = game.find_new_ped(v.driver_model, game.entity_pos(v.entity) + Vec3f{0.f, 0.f, 3.f}, 10.f, exclude);
+        if (!p.valid())
+            return;
+        v.driver = p;
+        v.driver_spawn = NetVehicle::DriverSpawn::Ready;
+        game.setup_remote_ped(p);
+        game.release_model(v.driver_model);
+        game.ped_put_in_vehicle(p, v.entity, -1);
+        return;
+    }
+    case NetVehicle::DriverSpawn::Ready:
+        if (!game.entity_exists(v.driver)) {
+            v.driver = {};
+            v.driver_spawn = NetVehicle::DriverSpawn::None;
+        } else if (game.ped_vehicle(v.driver) != v.entity && now - v.driver_requested_ms > 1000.0) {
+            v.driver_requested_ms = now;
+            game.ped_put_in_vehicle(v.driver, v.entity, -1);
+        }
+        return;
+    case NetVehicle::DriverSpawn::Failed:
+        return;
+    }
 }
 
 void Session::perf_add(const char* what, double ms)
@@ -449,6 +632,8 @@ void Session::on_message(IGame& game, const Message& msg, double now)
         v.pos = m->pos;
         v.rot = m->rot;
         v.buf = InterpBuffer<VehicleState>(InterpConfig{cfg_.interp_delay_ms, 300.0, 32});
+        v.kind = m->kind;
+        v.driver_model = m->kind == kVehWorld ? m->driver_model : 0;
         if (m->owner == my_id_ && m->local_key != 0) {
             auto pc = pending_claims_.find(m->local_key);
             if (pc != pending_claims_.end()) {
@@ -515,7 +700,7 @@ void Session::send_local_state(IGame&, const LocalPlayer& me, double now)
     s.pos = me.pos;
     s.heading = me.heading;
     s.vel = me.vel;
-    s.flags = me.flags;
+    s.flags = static_cast<uint8_t>((me.flags & ~kPfWorldFollower) | (world_follower_ ? kPfWorldFollower : 0));
     s.model = me.model;
     s.health = me.health;
     if (me.vehicle.valid()) {
@@ -575,7 +760,10 @@ void Session::update_vehicles(IGame& game, const LocalPlayer& me, double now)
                 continue;
             }
             const bool driving = me.vehicle == v.entity && me.seat == -1;
-            const double interval = driving ? cfg_.send_interval_ms : 250.0;
+            if (me.vehicle == v.entity)
+                v.used_by_player = true;
+            // Moving cars often, parked ones rarely.
+            const double interval = driving ? cfg_.send_interval_ms : v.moving ? 100.0 : 1000.0;
             if (now - v.last_state_sent_ms < interval)
                 continue;
             const VehicleRead vr = game.read_vehicle(v.entity);
@@ -596,6 +784,7 @@ void Session::update_vehicles(IGame& game, const LocalPlayer& me, double now)
             v.prev_rot = vr.rot;
             v.prev_rot_ms = now;
             s.flags = vr.engine_on ? 1 : 0;
+            v.moving = length(vr.vel) > 0.5f;
             s.health = vr.health;
             v.pos = vr.pos;
             v.rot = vr.rot;
@@ -622,6 +811,8 @@ void Session::update_vehicles(IGame& game, const LocalPlayer& me, double now)
         }
         if (v.spawn != NetVehicle::Spawn::Ready || !v.entity.valid())
             continue;
+        if (v.kind == kVehWorld)
+            update_world_driver(game, v, now);
         // We just took the wheel and wait for the server to confirm: leave the car alone.
         if (me.vehicle == v.entity && me.seat == -1)
             continue;
@@ -695,7 +886,15 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
         log(game, LogLevel::Warn, "could not create vehicle " + std::to_string(v.net_id) + ": " + why);
     };
     switch (v.spawn) {
-    case NetVehicle::Spawn::None:
+    case NetVehicle::Spawn::None: {
+        // A few at a time, so a street full of shared traffic doesn't stall the game.
+        int busy = 0;
+        for (const auto& [id, o] : vehicles_)
+            if (o.spawn == NetVehicle::Spawn::WaitModel || o.spawn == NetVehicle::Spawn::Requested)
+                ++busy;
+        if (busy >= 3)
+            return;
+    }
         if (v.created_count > 0 && adopt(6.f)) {
             log(game, LogLevel::Info, "vehicle " + std::to_string(v.net_id) + " taken back (it was already there)");
             return;
@@ -760,6 +959,12 @@ void Session::update_vehicle_spawn(IGame& game, NetVehicle& v, double now)
 
 void Session::despawn_vehicle(IGame& game, NetVehicle& v)
 {
+    if (v.driver.valid()) {
+        if (game.entity_exists(v.driver))
+            game.delete_entity(v.driver, false);
+        v.driver = {};
+    }
+    v.driver_spawn = NetVehicle::DriverSpawn::None;
     if (v.entity.valid() && !v.local_origin && game.entity_exists(v.entity)) {
         const LocalPlayer me = game.read_local();
         if (me.vehicle == v.entity) {

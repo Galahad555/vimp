@@ -33,7 +33,7 @@ Releases: <https://github.com/Galahad555/vimp/releases>. The zip has `plugins/vi
 - Others are drawn 100 ms behind, interpolating between states and extrapolating a little when packets are late. Copies are snapped to the local ground.
 - Remote players: a ped created with `VISE::_CREATE_PED` (mission entity, invincible, no reactions), dressed in the player's outfit and, with Modmee for vimp, given their body; moved with `TASK_GO_STRAIGHT_TO_COORD` (walk/run/sprint by speed) and teleported if it drifts more than 6 m.
 - Remote cars: the same model, created with `VISE::_CREATE_VEHICLE`, moved with rotation and corrected velocity every frame. A client never stacks a second copy of the same car: it takes back the one already there.
-- World: the first player (usually the host) sends time and weather every 5 s; the others apply them when they differ. Parked cars, traffic and pedestrians are still local to each PC.
+- World: the first player (usually the host) sends time and weather every 5 s; the others apply them when they differ. Near each other, the player who was there first (lowest id) is in charge of the area: they share their traffic and parked cars (with the driver's model), and the others suppress their own traffic there and show those copies. Far apart, each PC has its own traffic. Pedestrians are still local to each PC.
 - Natives are only called from the VISE tick (script thread); networking lives on its own thread.
 
 ## Build
@@ -67,7 +67,7 @@ Bot chat commands: `!follow`, `!come`, `!walk`, `!run`, `!drive`, `!outfit` (Spa
 
 ## Known limits
 
-- Traffic, parked cars and pedestrians are different on each PC.
+- Pedestrians are different on each PC; traffic is shared only near the player in charge of the area.
 - Weapons and damage are not synced yet.
 - Aiming at another player shows the copy's model name instead of the player's name.
 

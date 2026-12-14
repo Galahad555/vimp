@@ -786,6 +786,7 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info)
         sc.mod_version = VIMP_VERSION;
         sc.map_blips = g->cfg.map_blips;
         sc.join_near_host = g->cfg.join_near_host;
+        sc.share_world = g->cfg.share_world;
         sc.sync_outfits = g->cfg.sync_outfits;
         sc.use_player_model = g->cfg.use_player_model;
         sc.sync_bodies = g->cfg.sync_bodies;
