@@ -831,6 +831,8 @@ VISE_PLUGIN_SHUTDOWN(const vise_host_api_v1* host)
             (void)g->host.unregister_tick(g->tick);
         detach_menu();
         g->key_guard.uninstall();
+        if (g->game)
+            g->game->shutdown_pose();
         if (g->session)
             g->session->disconnect(nullptr, "the game closed");
         if (g->server) {

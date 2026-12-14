@@ -19,6 +19,9 @@ constexpr double kReconnectDelayMs = 3000;
 constexpr int kMaxReconnects = 5;
 constexpr float kPedTeleportDist = 6.f;
 constexpr float kVehTeleportDist = 12.f;
+constexpr double kPoseSendMs = 45;        // ~22 poses a second
+constexpr double kPoseStaleMs = 500;      // no pose for this long: the copy animates itself
+constexpr float kPoseRangeM = 150.f;      // send poses only with someone this close
 constexpr float kNameTagRange = 80.f;
 constexpr std::size_t kMaxChatLines = 50;
 
@@ -281,6 +284,7 @@ void Session::tick(IGame& game, double now)
     timed("people", [&] { update_world_ped_copies(game, me, now); });
     timed("players", [&] { update_remotes(game, me, now); });
     update_passenger_entry(game, me, now);
+    timed("pose", [&] { send_local_pose(game, now); });
     update_goto(game, me, now);
     timed("world", [&] { sync_world(game, now); });
     timed("names", [&] { build_name_tags(game, me); });
@@ -696,6 +700,15 @@ void Session::on_message(IGame& game, const Message& msg, double now)
             it->second.look_rounds = 3;
             it->second.look_next_ms = 0;
         }
+    } else if (auto* m = std::get_if<PoseState>(&msg)) {
+        auto it = remotes_.find(m->id);
+        if (it != remotes_.end()) {
+            Remote& r = it->second;
+            r.pose_prev = std::move(r.pose_last);
+            r.pose_prev_ms = r.pose_last_ms;
+            r.pose_last = IGame::Pose{m->rig, m->bones};
+            r.pose_last_ms = now;
+        }
     } else if (auto* m = std::get_if<PlayerHit>(&msg)) {
         if (game.ready())
             on_player_hit(game, *m);
@@ -1066,6 +1079,9 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
         r.distance = dist(sample->pos, me.pos);
         if (r.spawn == Remote::Spawn::Ready && (!r.ped.valid() || !game.entity_exists(r.ped))) {
             log(game, LogLevel::Warn, "the ped of " + r.name + " disappeared; creating it again");
+            if (r.pose_on)
+                game.set_copy_pose(r.ped, nullptr);
+            r.pose_on = false;
             r.ped = {};
             r.spawn = Remote::Spawn::None;
         }
@@ -1093,6 +1109,7 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
         update_remote_motion(game, r, *sample, now);
         update_fight(game, r, *sample, now);
         update_hands(game, r, *sample, me, now);
+        update_pose(game, r, now);
         update_dress(game, r, now);
         update_body(game, r, now);
     }
@@ -1364,7 +1381,7 @@ void Session::update_hands(IGame& game, Remote& r, const PlayerState& s, const L
     for (int i = 0; i < std::min<int>(fired, 3); ++i)
         game.ped_show_shot(r.ped, s.aim, s.weapon);
     // Fists against us.
-    const bool melee = (s.action & kActMelee) && me.ped.valid() && r.distance >= 0.f && r.distance < 6.f;
+    const bool melee = !r.pose_on && (s.action & kActMelee) && me.ped.valid() && r.distance >= 0.f && r.distance < 6.f;
     if (melee) {
         if (!r.fighting)
             game.ped_fight(r.ped, me.ped, true);
@@ -1385,6 +1402,75 @@ void Session::update_hands(IGame& game, Remote& r, const PlayerState& s, const L
             r.last_face_ms = now;
         }
     }
+}
+
+// Our body pose, ~22 times a second, only while someone is near enough to see it.
+void Session::send_local_pose(IGame& game, double now)
+{
+    if (!game.pose_supported())
+        return;
+    auto pose = game.read_local_pose();   // also keeps the capture going
+    if (!pose || now - last_pose_sent_ms_ < kPoseSendMs)
+        return;
+    const bool someone_near = std::any_of(remotes_.begin(), remotes_.end(), [](const auto& kv) {
+        return kv.second.distance >= 0.f && kv.second.distance < kPoseRangeM;
+    });
+    if (!someone_near)
+        return;
+    last_pose_sent_ms_ = now;
+    PoseState p;
+    p.time_ms = static_cast<uint32_t>(now);
+    p.rig = pose->rig;
+    p.bones = std::move(pose->bones);
+    if (p.bones.size() > kMaxPoseBones)
+        p.bones.resize(kMaxPoseBones);
+    net_->send(p);
+}
+
+// Their pose on our copy: between the two latest poses, one step behind,
+// so it moves smoothly between packets.
+void Session::update_pose(IGame& game, Remote& r, double now)
+{
+    const bool fresh = r.pose_last && now - r.pose_last_ms < kPoseStaleMs;
+    if (!fresh || !r.ped.valid()) {
+        if (r.pose_on && r.ped.valid())
+            game.set_copy_pose(r.ped, nullptr);
+        r.pose_on = false;
+        return;
+    }
+    IGame::Pose out = *r.pose_last;
+    if (r.pose_prev && r.pose_prev->rig == r.pose_last->rig && r.pose_last_ms > r.pose_prev_ms) {
+        const double span = std::max(10.0, r.pose_last_ms - r.pose_prev_ms);
+        const float t = static_cast<float>(std::clamp((now - r.pose_last_ms) / span, 0.0, 1.0));
+        const auto& prev = r.pose_prev->bones;
+        std::size_t j = 0;
+        for (auto& b : out.bones) {
+            // both lists are in bone order: walk them together
+            while (j < prev.size() && prev[j].index < b.index)
+                ++j;
+            if (j >= prev.size() || prev[j].index != b.index)
+                continue;
+            const PoseBone& a = prev[j];
+            float dot = 0.f;
+            for (int k = 0; k < 4; ++k)
+                dot += a.q[k] * b.q[k];
+            const float sgn = dot < 0.f ? -1.f : 1.f;
+            float q[4], n = 0.f;
+            for (int k = 0; k < 4; ++k) {
+                q[k] = a.q[k] * sgn + (b.q[k] - a.q[k] * sgn) * t;
+                n += q[k] * q[k];
+            }
+            n = std::sqrt(n);
+            if (n > 1e-6f)
+                for (int k = 0; k < 4; ++k)
+                    b.q[k] = q[k] / n;
+            if (a.has_pos && b.has_pos)
+                for (int k = 0; k < 3; ++k)
+                    b.p[k] = a.p[k] + (b.p[k] - a.p[k]) * t;
+        }
+    }
+    game.set_copy_pose(r.ped, &out);
+    r.pose_on = true;
 }
 
 void Session::on_player_hit(IGame& game, const PlayerHit& h)
@@ -1444,6 +1530,9 @@ void Session::update_passenger_entry(IGame& game, const LocalPlayer& me, double 
 
 void Session::despawn_remote(IGame& game, Remote& r)
 {
+    if (r.pose_on && r.ped.valid())
+        game.set_copy_pose(r.ped, nullptr);
+    r.pose_on = false;
     stop_dress(game, r);
     clear_body(game, r);
     r.dressed = false;

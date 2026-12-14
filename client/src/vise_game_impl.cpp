@@ -1,4 +1,7 @@
 #include "vise_game_impl.hpp"
+#include "pose_hook.hpp"
+
+#include <chrono>
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -353,7 +356,85 @@ void ViseGame::log_pose_probe()
         log(LogLevel::Info, std::string("pose probe ") + p.name + " +" + hex32(static_cast<uint32_t>(p.rva)) + ": " +
                                 (n > 0 ? hex : std::string("unreadable")));
     }
+    std::string err;
+    if (pose::install(info.base_address, info.image_size, err))
+        log(LogLevel::Info, "pose copy: hook in");
+    else
+        log(LogLevel::Warn, "pose copy off: " + err);
 }
+
+namespace {
+double mono_ms()
+{
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+}
+
+bool ViseGame::pose_supported() { return pose::installed(); }
+
+std::optional<IGame::Pose> ViseGame::read_local_pose()
+{
+    if (!pose::installed())
+        return std::nullopt;
+    const double now = mono_ms();
+    if (now - local_checked_ms_ > 500) {
+        local_checked_ms_ = now;
+        const auto ped = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+        void* skel = pose::skeleton_of(R(ped));
+        if (skel != local_skel_) {
+            local_skel_ = skel;
+            local_rig_ = pose::rig_of(skel);
+            log(LogLevel::Info, "pose copy: my skeleton " + hex64(reinterpret_cast<uint64_t>(skel)) + " rig " +
+                                    hex32(local_rig_));
+        }
+        pose::set_local(local_skel_, local_rig_);
+    }
+    if (now - pose_stats_ms_ > 15000) {
+        pose_stats_ms_ = now;
+        log(LogLevel::Debug, pose::stats());
+    }
+    Pose p;
+    if (!pose::take_local(p))
+        return std::nullopt;
+    return p;
+}
+
+void ViseGame::set_copy_pose(EntityRef ped, const Pose* pose)
+{
+    if (!pose::installed())
+        return;
+    CopySkel& c = copy_skels_[ped.lo];
+    const double now = mono_ms();
+    if (now - c.checked_ms > 1000) {
+        c.checked_ms = now;
+        void* skel = pose::skeleton_of(ped);
+        if (skel != c.skel) {
+            pose::clear_copy(c.skel);
+            c.skel = skel;
+            c.rig = pose::rig_of(skel);
+            c.warned = false;
+        }
+    }
+    if (!pose || !c.skel) {
+        pose::clear_copy(c.skel);
+        if (!pose)
+            copy_skels_.erase(ped.lo);
+        return;
+    }
+    if (pose->rig != c.rig) {
+        if (!c.warned) {
+            c.warned = true;
+            log(LogLevel::Warn, "pose copy: the copy's skeleton (rig " + hex32(c.rig) +
+                                    ") differs from the player's (rig " + hex32(pose->rig) + "); not copying");
+        }
+        pose::clear_copy(c.skel);
+        return;
+    }
+    pose::set_copy(c.skel, *pose);
+}
+
+void ViseGame::shutdown_pose() { pose::uninstall(); }
 
 
 bool ViseGame::entity_exists(EntityRef e)

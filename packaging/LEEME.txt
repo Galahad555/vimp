@@ -58,7 +58,7 @@ Tu personaje (ropa y apariencia)
     plugins\modmee_core\modmee_core.dll por los de modmee-vimp. Lo tiene que tener
     cada jugador que quiera que su cuerpo se vea (y el que lo quiere ver).
     Los sliders de la cara, el color de pelo y la voz todavia no se pasan.
-  - Todos tienen que tener la misma version de vimp (0.7.0).
+  - Todos tienen que tener la misma version de vimp (0.8.0).
   - Para probarlo solo: el bot se viste y copia tu cuerpo. Si te cambias, escribi !ropa.
 
 Jugar en LAN (sin abrir puertos)

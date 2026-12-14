@@ -705,6 +705,44 @@ static void test_players_interact(uint16_t port, bool verbose)
     CHECK(rig.wait(3000, [&] { return a_on_b && rig.gb.get(a_on_b->ped) && rig.gb.get(a_on_b->ped)->ragdoll; }));
     std::printf("  B's punches reach A (third one knocks A down); B sees A fall\n");
 
+    // A's body pose reaches B's copy of A (same bones, rotations within a
+    // fraction of a degree after packing), and stops when A stops sending.
+    rig.ga.me().ragdoll = false;
+    IGame::Pose pose;
+    pose.rig = 0xAB12CD34;
+    for (uint16_t i = 0; i < 80; ++i) {
+        PoseBone b;
+        b.index = static_cast<uint16_t>(i * 3);
+        const float ang = 0.01f * i;
+        b.q[0] = std::sin(ang);
+        b.q[1] = 0.f;
+        b.q[2] = 0.f;
+        b.q[3] = std::cos(ang);
+        if (i == 0) {
+            b.has_pos = true;
+            b.p[2] = 0.97f;
+        }
+        pose.bones.push_back(b);
+    }
+    rig.ga.my_pose = pose;
+    CHECK(rig.wait(3000, [&] { return a_on_b && rig.gb.copy_poses.count(FakeGame::id_of(a_on_b->ped)); }));
+    if (a_on_b && rig.gb.copy_poses.count(FakeGame::id_of(a_on_b->ped))) {
+        const auto& got = rig.gb.copy_poses[FakeGame::id_of(a_on_b->ped)];
+        CHECK(got.rig == pose.rig && got.bones.size() == pose.bones.size());
+        float worst = 0.f;
+        for (std::size_t i = 0; i < got.bones.size() && i < pose.bones.size(); ++i) {
+            float dot = 0.f;
+            for (int k = 0; k < 4; ++k)
+                dot += got.bones[i].q[k] * pose.bones[i].q[k];
+            worst = std::max(worst, 2.f * std::acos(std::min(1.f, std::fabs(dot))) * 57.2958f);
+        }
+        CHECK_MSG(worst < 0.5f, "pose error %.2f degrees", worst);
+        CHECK(got.bones[0].has_pos && std::fabs(got.bones[0].p[2] - 0.97f) < 0.002f);
+        std::printf("  B's copy of A follows A's pose (worst bone %.2f degrees)\n", worst);
+    }
+    rig.ga.my_pose.reset();
+    CHECK(rig.wait(2000, [&] { return a_on_b && !rig.gb.copy_poses.count(FakeGame::id_of(a_on_b->ped)); }));
+
     rig.a.disconnect(&rig.ga, "end");
     rig.b.disconnect(&rig.gb, "end");
     server.stop_async();

@@ -170,6 +170,19 @@ public:
     virtual int ped_hold_weapon(EntityRef ped, uint32_t weapon) = 0;
     virtual void ped_show_shot(EntityRef ped, Vec3f target, uint32_t weapon) = 0;
     virtual void ped_fight(EntityRef ped, EntityRef target, bool on) = 0;
+
+    // Body pose copy (bones). pose_supported: the hook into the game's
+    // animation is in. read_local_pose: the local player's latest pose (bones
+    // the animation set; none yet = nullopt). set_copy_pose: from now on draw
+    // that ped with this pose (nullptr = its own animation again). Call
+    // set_copy_pose each tick for every copy that should follow a pose.
+    struct Pose {
+        uint32_t rig = 0;
+        std::vector<PoseBone> bones;
+    };
+    virtual bool pose_supported() = 0;
+    virtual std::optional<Pose> read_local_pose() = 0;
+    virtual void set_copy_pose(EntityRef ped, const Pose* pose) = 0;
     virtual int hit_by_local_player(EntityRef ped) = 0;
     virtual void take_hit(int damage, EntityRef attacker, bool knock_down) = 0;
 

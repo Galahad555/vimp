@@ -57,7 +57,7 @@ Your character (clothes and look)
     plugins\modmee_core\modmee_core.dll with the ones from modmee-vimp. Every player
     who wants their body to show (and who wants to see the others') needs it.
     Face sliders, hair colour and voice are not sent yet.
-  - Everyone needs the same vimp version (0.7.0).
+  - Everyone needs the same vimp version (0.8.0).
   - To test it alone: the bot dresses like you and copies your body. If you change, type !outfit.
 
 Play on LAN (no port forwarding)

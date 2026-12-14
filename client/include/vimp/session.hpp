@@ -179,6 +179,10 @@ private:
         bool fighting = false;
         double fight_until_ms = 0;
         double last_face_ms = 0;
+        // body pose (bones) from their PC: the two latest, by arrival time
+        std::optional<IGame::Pose> pose_prev, pose_last;
+        double pose_prev_ms = 0, pose_last_ms = 0;
+        bool pose_on = false;           // our copy is drawn with their pose
     };
     struct NetVehicle {
         uint16_t net_id = 0;
@@ -322,6 +326,9 @@ private:
     double last_seat_redirect_ms_ = -1e9;
     void update_hands(IGame& game, Remote& r, const PlayerState& s, const LocalPlayer& me, double now);
     uint8_t shots_fired_ = 0;          // our shots so far (wraps)
+    void send_local_pose(IGame& game, double now);
+    void update_pose(IGame& game, Remote& r, double now);
+    double last_pose_sent_ms_ = -1e9;
     double last_melee_hit_ms_ = -1e9;  // we last hit another player with fists
     int look_reads_this_tick_ = 0;
     int look_applies_this_tick_ = 0;

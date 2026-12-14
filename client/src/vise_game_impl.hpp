@@ -68,6 +68,10 @@ public:
     void ped_fight(EntityRef ped, EntityRef target, bool on) override;
     // Logs the bytes the animation copy will hook (read only).
     void log_pose_probe();
+    bool pose_supported() override;
+    std::optional<Pose> read_local_pose() override;
+    void set_copy_pose(EntityRef ped, const Pose* pose) override;
+    void shutdown_pose();
     void read_hands(vise::NativeHandle ped, LocalPlayer& lp);
     int hit_by_local_player(EntityRef ped) override;
     void take_hit(int damage, EntityRef attacker, bool knock_down) override;
@@ -103,6 +107,18 @@ private:
     LogSink sink_;
     uint64_t create_ped_hash_ = 0;
     uint64_t give_weapon_item_hash_ = 0;
+    // pose copy
+    struct CopySkel {
+        void* skel = nullptr;
+        uint32_t rig = 0;
+        double checked_ms = -1e9;
+        bool warned = false;
+    };
+    std::map<uint64_t, CopySkel> copy_skels_;
+    void* local_skel_ = nullptr;
+    uint32_t local_rig_ = 0;
+    double local_checked_ms_ = -1e9;
+    double pose_stats_ms_ = 0;
     std::map<std::pair<uint64_t, uint32_t>, int> weapon_gives_; // (ped, weapon) -> tries
     std::map<uint64_t, bool> no_damage_peds_;
     uint64_t create_vehicle_hash_ = 0;

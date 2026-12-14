@@ -310,6 +310,14 @@ int main(int argc, char** argv)
                 looks[ap->id] = *ap;
                 if (look_of == vimp::kNoPlayer || look_of == ap->id)
                     wear(ap->id);
+            } else if (auto* ps = std::get_if<vimp::PoseState>(&ev.msg)) {
+                // Mirror the body pose of the player we copy: their own
+                // animation, played back on our copy on their screen.
+                if (look_of == vimp::kNoPlayer || look_of == ps->id) {
+                    vimp::PoseState mine = *ps;
+                    mine.id = 0;
+                    client.send(mine);
+                }
             } else if (auto* bd = std::get_if<vimp::Body>(&ev.msg)) {
                 bodies[bd->id] = *bd;
                 if (look_of == vimp::kNoPlayer || look_of == bd->id) {

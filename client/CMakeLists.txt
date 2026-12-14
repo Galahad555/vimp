@@ -11,7 +11,8 @@ if(VIMP_BUILD_PLUGIN)
         src/vise_game_impl.cpp
         src/ui.cpp
         src/config.cpp
-        src/key_guard.cpp)
+        src/key_guard.cpp
+        src/pose_hook.cpp)
     target_include_directories(vimp-client PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${PROJECT_SOURCE_DIR}/third_party/vise/include)

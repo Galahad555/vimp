@@ -72,6 +72,7 @@ enum class MsgType : uint8_t {
     PedRemove = 22,
     VehicleLook = 23,
     PlayerHit = 24,
+    PoseState = 25,
 };
 
 // Movement flags carried in PlayerState::flags.
@@ -303,10 +304,75 @@ enum HitFlags : uint8_t {
     kHitShot = 1 << 1,
 };
 
+// A player's body pose: the bones their animation sets this frame, as
+// rotations (and, for a few root bones, positions) relative to the parent.
+// Client -> server (id 0) -> others, unreliable, ~20 per second.
+inline constexpr std::size_t kMaxPoseBones = 160;
+struct PoseBone {
+    uint16_t index = 0;          // bone index in the rig
+    float q[4] = {0, 0, 0, 1};   // x y z w
+    bool has_pos = false;
+    float p[3] = {0, 0, 0};
+};
+struct PoseState {
+    uint16_t id = kNoPlayer;
+    uint32_t time_ms = 0;
+    uint32_t rig = 0;            // hash of the skeleton layout: copies with another rig skip it
+    std::vector<PoseBone> bones;
+};
+
+// Quaternion in 6 bytes: drop the largest component (it follows from the
+// others), keep the three others at 15 bits each, and which one was dropped.
+inline void pack_quat(const float in[4], uint8_t out[6])
+{
+    float q[4] = {in[0], in[1], in[2], in[3]};
+    float n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (!(n > 1e-6f) || !std::isfinite(n)) {
+        q[0] = q[1] = q[2] = 0.f;
+        q[3] = n = 1.f;
+    }
+    int big = 0;
+    for (int i = 1; i < 4; ++i)
+        if (std::fabs(q[i]) > std::fabs(q[big]))
+            big = i;
+    const float sign = q[big] < 0.f ? -1.f : 1.f;
+    uint64_t bits = static_cast<uint64_t>(big);
+    int shift = 2;
+    for (int i = 0; i < 4; ++i) {
+        if (i == big)
+            continue;
+        // the three small ones lie in [-1/sqrt2, 1/sqrt2]
+        const float v = std::clamp(q[i] * sign / n * 1.41421356f, -1.f, 1.f);
+        const auto u = static_cast<uint64_t>(std::lround((v + 1.f) * 0.5f * 32767.f));
+        bits |= (u & 0x7FFF) << shift;
+        shift += 15;
+    }
+    for (int i = 0; i < 6; ++i)
+        out[i] = static_cast<uint8_t>(bits >> (8 * i));
+}
+inline void unpack_quat(const uint8_t in[6], float q[4])
+{
+    uint64_t bits = 0;
+    for (int i = 0; i < 6; ++i)
+        bits |= static_cast<uint64_t>(in[i]) << (8 * i);
+    const int big = static_cast<int>(bits & 3);
+    int shift = 2;
+    float sum = 0.f;
+    for (int i = 0; i < 4; ++i) {
+        if (i == big)
+            continue;
+        const float u = static_cast<float>((bits >> shift) & 0x7FFF) / 32767.f;
+        q[i] = (u * 2.f - 1.f) * 0.70710678f;
+        sum += q[i] * q[i];
+        shift += 15;
+    }
+    q[big] = std::sqrt(std::max(0.f, 1.f - sum));
+}
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoin, PlayerLeave, PlayerState,
                              VehicleClaim, VehicleSpawn, VehicleState, VehicleOwner, VehicleRemove,
                              WorldState, Chat, Ping, Pong, PlayerPing, Appearance, Body,
-                             PedClaim, PedSpawn, PedState, PedRemove, VehicleLook, PlayerHit>;
+                             PedClaim, PedSpawn, PedState, PedRemove, VehicleLook, PlayerHit, PoseState>;
 
 // ---------------------------------------------------------------------------
 // Serialization
@@ -709,6 +775,52 @@ inline void read_body(Reader& r, VehicleLook& m)
     for (auto& it : m.items)
         it = r.u32();
 }
+inline void write_body(Writer& w, const PoseState& m)
+{
+    w.u16(m.id);
+    w.u32(m.time_ms);
+    w.u32(m.rig);
+    const std::size_t n = std::min(m.bones.size(), kMaxPoseBones);
+    w.u8(static_cast<uint8_t>(n));
+    for (std::size_t i = 0; i < n; ++i) {
+        const PoseBone& b = m.bones[i];
+        w.u16(static_cast<uint16_t>((b.index & 0x7FFF) | (b.has_pos ? 0x8000 : 0)));
+        uint8_t q[6];
+        pack_quat(b.q, q);
+        for (uint8_t c : q)
+            w.u8(c);
+        if (b.has_pos) {
+            for (float f : b.p) {   // millimetres, +-32 m
+                const float mm = std::clamp(f * 1000.f, -32767.f, 32767.f);
+                w.u16(static_cast<uint16_t>(static_cast<int16_t>(std::lround(std::isfinite(mm) ? mm : 0.f))));
+            }
+        }
+    }
+}
+inline void read_body(Reader& r, PoseState& m)
+{
+    m.id = r.u16();
+    m.time_ms = r.u32();
+    m.rig = r.u32();
+    const std::size_t n = r.u8();
+    if (n > kMaxPoseBones) {
+        r.fail();
+        return;
+    }
+    m.bones.resize(n);
+    for (auto& b : m.bones) {
+        const uint16_t ix = r.u16();
+        b.index = ix & 0x7FFF;
+        b.has_pos = (ix & 0x8000) != 0;
+        uint8_t q[6];
+        for (auto& c : q)
+            c = r.u8();
+        unpack_quat(q, b.q);
+        if (b.has_pos)
+            for (float& f : b.p)
+                f = static_cast<float>(static_cast<int16_t>(r.u16())) / 1000.f;
+    }
+}
 inline void write_body(Writer& w, const PlayerHit& m)
 {
     w.u16(m.target);
@@ -751,6 +863,7 @@ template <> struct TypeOf<PedState> { static constexpr MsgType v = MsgType::PedS
 template <> struct TypeOf<PedRemove> { static constexpr MsgType v = MsgType::PedRemove; };
 template <> struct TypeOf<VehicleLook> { static constexpr MsgType v = MsgType::VehicleLook; };
 template <> struct TypeOf<PlayerHit> { static constexpr MsgType v = MsgType::PlayerHit; };
+template <> struct TypeOf<PoseState> { static constexpr MsgType v = MsgType::PoseState; };
 
 template <class T>
 std::optional<Message> read_as(Reader& r)
@@ -810,6 +923,7 @@ inline std::optional<Message> decode(const uint8_t* data, std::size_t size)
     case MsgType::PedRemove: return detail::read_as<PedRemove>(r);
     case MsgType::VehicleLook: return detail::read_as<VehicleLook>(r);
     case MsgType::PlayerHit: return detail::read_as<PlayerHit>(r);
+    case MsgType::PoseState: return detail::read_as<PoseState>(r);
     }
     return std::nullopt;
 }
@@ -823,7 +937,7 @@ inline std::optional<Message> decode(const std::vector<uint8_t>& bytes)
 inline bool is_state_message(const Message& m)
 {
     return std::holds_alternative<PlayerState>(m) || std::holds_alternative<VehicleState>(m) ||
-           std::holds_alternative<PedState>(m);
+           std::holds_alternative<PedState>(m) || std::holds_alternative<PoseState>(m);
 }
 
 // Keeps printable ASCII and common UTF-8 bytes, strips control characters.

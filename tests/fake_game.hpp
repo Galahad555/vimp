@@ -384,6 +384,18 @@ public:
         else
             fighting.erase(id_of(p));
     }
+    // pose copy
+    std::optional<Pose> my_pose;                  // tests set this
+    std::map<uint64_t, Pose> copy_poses;          // ped -> pose being drawn
+    bool pose_supported() override { return true; }
+    std::optional<Pose> read_local_pose() override { return my_pose; }
+    void set_copy_pose(EntityRef p, const Pose* pose) override
+    {
+        if (pose)
+            copy_poses[id_of(p)] = *pose;
+        else
+            copy_poses.erase(id_of(p));
+    }
     struct TakenHit {
         int damage;
         uint64_t attacker;

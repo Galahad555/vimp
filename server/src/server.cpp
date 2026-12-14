@@ -289,6 +289,12 @@ void Server::on_message(PlayerSlot& from, const Message& msg)
         handle_vehicle_look(from, *m);
     } else if (auto* m = std::get_if<PlayerHit>(&msg)) {
         handle_player_hit(from, *m);
+    } else if (auto* m = std::get_if<PoseState>(&msg)) {
+        if (m->bones.size() <= kMaxPoseBones) {
+            PoseState p = *m;
+            p.id = from.id;
+            broadcast(p, from.id);
+        }
     }
 }
 
