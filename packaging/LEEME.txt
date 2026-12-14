@@ -58,7 +58,7 @@ Tu personaje (ropa y apariencia)
     plugins\modmee_core\modmee_core.dll por los de modmee-vimp. Lo tiene que tener
     cada jugador que quiera que su cuerpo se vea (y el que lo quiere ver).
     Los sliders de la cara, el color de pelo y la voz todavia no se pasan.
-  - Todos tienen que tener la misma version de vimp (0.6.0).
+  - Todos tienen que tener la misma version de vimp (0.7.0).
   - Para probarlo solo: el bot se viste y copia tu cuerpo. Si te cambias, escribi !ropa.
 
 Jugar en LAN (sin abrir puertos)
@@ -81,6 +81,12 @@ Jugar en LAN (sin abrir puertos)
     crear los suyos ahi. Si a alguno de ellos lo tiran al piso o se muere, lo ven todos.
     Lejos de todos, tenes tu mundo normal. Pegarle a la gente o a los autos del mundo
     del otro todavia no se pasa (eso viene despues).
+  - Los autos tienen la misma pintura, piezas y suciedad en la pantalla de todos.
+  - Acompanante: acercate al auto que maneja otro jugador y apreta la tecla de subir;
+    vas a un asiento de acompanante en vez de bajarlo.
+  - Peleas: pegale, patealo o disparale al otro jugador y el dano le llega en su PC.
+    Tres pinas seguidas (o un golpe fuerte) lo tiran al piso, y lo ves caer. Su
+    animacion de golpe todavia no se ve en tu pantalla.
   - T abre el chat (o la tecla que elijas), Enter lo manda, Esc lo cierra.
 
 Probar solo, con un bot

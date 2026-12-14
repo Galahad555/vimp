@@ -34,6 +34,9 @@ Releases: <https://github.com/Galahad555/vimp/releases>. The zip has `plugins/vi
 - Remote players: a ped created with `VISE::_CREATE_PED` (mission entity, invincible, no reactions), dressed in the player's outfit and, with Modmee for vimp, given their body; moved with `TASK_GO_STRAIGHT_TO_COORD` (walk/run/sprint by speed) and teleported if it drifts more than 6 m.
 - Remote cars: the same model, created with `VISE::_CREATE_VEHICLE`, moved with rotation and corrected velocity every frame. A client never stacks a second copy of the same car: it takes back the one already there.
 - World: the first player (usually the host) sends time and weather every 5 s; the others apply them when they differ. Near each other, the player who was there first (lowest id) is in charge of the area: they share their traffic, parked cars (with the driver's model) and people (pedestrians, shop staff: walking, knocked down, dead), and the others suppress their own population there and show those copies. Far apart, each PC has its own world.
+- Cars: the owner sends the car's look (mod items: paint, livery, wheels, parts; and dirt) when it is shared and every 10 s while someone sits in it; copies apply it in a few rounds.
+- Passengers: heading for the wheel of a car another player drives turns into getting in the first free passenger seat.
+- Fights: player copies record hits (not invincible, 1000 health, a tenth of the damage). A hit by the local player is sent to the victim (`PlayerHit`), whose PC applies the damage with `APPLY_DAMAGE_TO_PED`; every third punch in a row or a heavy blow knocks them down, and a knocked-down player's copy ragdolls on the other screens.
 - Natives are only called from the VISE tick (script thread); networking lives on its own thread.
 
 ## Build
@@ -68,7 +71,7 @@ Bot chat commands: `!follow`, `!come`, `!walk`, `!run`, `!drive`, `!outfit` (Spa
 ## Known limits
 
 - The world is shared only near the player in charge of the area; hits on people and cars of another player's world are not carried over yet.
-- Weapons and damage are not synced yet.
+- Hits between players are synced; weapons in hand and attack animations are not yet.
 - Aiming at another player shows the copy's model name instead of the player's name.
 
 MIT license.

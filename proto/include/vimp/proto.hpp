@@ -18,7 +18,7 @@
 
 namespace vimp {
 
-inline constexpr uint16_t kProtocolVersion = 5;
+inline constexpr uint16_t kProtocolVersion = 6;
 inline constexpr uint16_t kDefaultPort = 7777;
 inline constexpr std::size_t kMaxNameLen = 24;
 inline constexpr std::size_t kMaxChatLen = 160;
@@ -70,6 +70,8 @@ enum class MsgType : uint8_t {
     PedSpawn = 20,
     PedState = 21,
     PedRemove = 22,
+    VehicleLook = 23,
+    PlayerHit = 24,
 };
 
 // Movement flags carried in PlayerState::flags.
@@ -264,10 +266,33 @@ struct PedRemove {
     uint16_t net_id = 0;
 };
 
+// A networked car's look: its mod items (paint, livery, wheels, parts...) and
+// dirt. Owner -> server -> others; the server keeps the latest for new players.
+inline constexpr std::size_t kMaxLookItems = 512;
+struct VehicleLook {
+    uint16_t net_id = 0;
+    float dirt = 0.f;
+    std::vector<uint32_t> items;
+};
+
+// A player hit another one (fist, kick, bullet...). Attacker -> server -> target.
+// The attacker leaves attacker = 0; the server fills in the sender id.
+struct PlayerHit {
+    uint16_t target = kNoPlayer;
+    uint16_t attacker = kNoPlayer;
+    uint8_t damage = 0;          // health points on a 0..100 scale
+    uint8_t flags = 0;           // kHitKnockDown...
+    Vec3f from;                  // attacker position
+};
+enum HitFlags : uint8_t {
+    kHitKnockDown = 1 << 0,
+    kHitShot = 1 << 1,
+};
+
 using Message = std::variant<Hello, Welcome, Reject, PlayerJoin, PlayerLeave, PlayerState,
                              VehicleClaim, VehicleSpawn, VehicleState, VehicleOwner, VehicleRemove,
                              WorldState, Chat, Ping, Pong, PlayerPing, Appearance, Body,
-                             PedClaim, PedSpawn, PedState, PedRemove>;
+                             PedClaim, PedSpawn, PedState, PedRemove, VehicleLook, PlayerHit>;
 
 // ---------------------------------------------------------------------------
 // Serialization
@@ -640,6 +665,44 @@ inline void read_body(Reader& r, PedState& m)
 }
 inline void write_body(Writer& w, const PedRemove& m) { w.u16(m.net_id); }
 inline void read_body(Reader& r, PedRemove& m) { m.net_id = r.u16(); }
+inline void write_body(Writer& w, const VehicleLook& m)
+{
+    w.u16(m.net_id);
+    w.f32(m.dirt);
+    const std::size_t n = std::min(m.items.size(), kMaxLookItems);
+    w.u16(static_cast<uint16_t>(n));
+    for (std::size_t i = 0; i < n; ++i)
+        w.u32(m.items[i]);
+}
+inline void read_body(Reader& r, VehicleLook& m)
+{
+    m.net_id = r.u16();
+    m.dirt = r.f32();
+    const std::size_t n = r.u16();
+    if (n > kMaxLookItems) {
+        r.fail();
+        return;
+    }
+    m.items.resize(n);
+    for (auto& it : m.items)
+        it = r.u32();
+}
+inline void write_body(Writer& w, const PlayerHit& m)
+{
+    w.u16(m.target);
+    w.u16(m.attacker);
+    w.u8(m.damage);
+    w.u8(m.flags);
+    w.vec(m.from);
+}
+inline void read_body(Reader& r, PlayerHit& m)
+{
+    m.target = r.u16();
+    m.attacker = r.u16();
+    m.damage = r.u8();
+    m.flags = r.u8();
+    m.from = r.vec();
+}
 
 template <class T> struct TypeOf;
 template <> struct TypeOf<Hello> { static constexpr MsgType v = MsgType::Hello; };
@@ -664,6 +727,8 @@ template <> struct TypeOf<PedClaim> { static constexpr MsgType v = MsgType::PedC
 template <> struct TypeOf<PedSpawn> { static constexpr MsgType v = MsgType::PedSpawn; };
 template <> struct TypeOf<PedState> { static constexpr MsgType v = MsgType::PedState; };
 template <> struct TypeOf<PedRemove> { static constexpr MsgType v = MsgType::PedRemove; };
+template <> struct TypeOf<VehicleLook> { static constexpr MsgType v = MsgType::VehicleLook; };
+template <> struct TypeOf<PlayerHit> { static constexpr MsgType v = MsgType::PlayerHit; };
 
 template <class T>
 std::optional<Message> read_as(Reader& r)
@@ -721,6 +786,8 @@ inline std::optional<Message> decode(const uint8_t* data, std::size_t size)
     case MsgType::PedSpawn: return detail::read_as<PedSpawn>(r);
     case MsgType::PedState: return detail::read_as<PedState>(r);
     case MsgType::PedRemove: return detail::read_as<PedRemove>(r);
+    case MsgType::VehicleLook: return detail::read_as<VehicleLook>(r);
+    case MsgType::PlayerHit: return detail::read_as<PlayerHit>(r);
     }
     return std::nullopt;
 }

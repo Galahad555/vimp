@@ -285,7 +285,42 @@ void Server::on_message(PlayerSlot& from, const Message& msg)
     } else if (std::holds_alternative<PedClaim>(msg) || std::holds_alternative<PedState>(msg) ||
                std::holds_alternative<PedRemove>(msg)) {
         handle_ped(from, msg);
+    } else if (auto* m = std::get_if<VehicleLook>(&msg)) {
+        handle_vehicle_look(from, *m);
+    } else if (auto* m = std::get_if<PlayerHit>(&msg)) {
+        handle_player_hit(from, *m);
     }
+}
+
+void Server::handle_vehicle_look(PlayerSlot& from, const VehicleLook& m)
+{
+    auto it = vehicles_.find(m.net_id);
+    if (it == vehicles_.end() || it->second.owner != from.id)
+        return;
+    if (!std::isfinite(m.dirt) || m.items.size() > kMaxLookItems)
+        return;
+    it->second.look = m;
+    broadcast(m, from.id);
+}
+
+void Server::handle_player_hit(PlayerSlot& from, const PlayerHit& m)
+{
+    if (m.target == from.id)
+        return;
+    auto it = players_.find(m.target);
+    if (it == players_.end() || !it->second.joined || !it->second.peer)
+        return;
+    // Only hits from close by: a fist needs a few metres, a bullet ~150 m.
+    const float max_dist = (m.flags & kHitShot) ? 200.f : 15.f;
+    if (from.last_state && it->second.last_state &&
+        length(from.last_state->pos - it->second.last_state->pos) > max_dist)
+        return;
+    PlayerHit h = m;
+    h.attacker = from.id;
+    h.damage = std::min<uint8_t>(h.damage, 100);
+    if (!finite(h.from))
+        h.from = from.last_state ? from.last_state->pos : Vec3f{};
+    send_to(it->second.peer, h);
 }
 
 void Server::handle_ped(PlayerSlot& from, const Message& msg)
@@ -392,7 +427,11 @@ void Server::handle_hello(PlayerSlot& from, const Hello& m)
     for (const auto& [id, p] : peds_)
         send_to(from.peer, PedSpawn{p.net_id, p.owner, 0, p.model, p.pos, p.heading});
     for (const auto& [id, v] : vehicles_)
+    {
         send_to(from.peer, VehicleSpawn{v.net_id, v.owner, 0, v.model, v.pos, v.rot, v.kind, v.driver_model});
+        if (v.look)
+            send_to(from.peer, *v.look);
+    }
     if (world_)
         send_to(from.peer, *world_);
 

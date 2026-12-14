@@ -263,6 +263,8 @@ void Session::tick(IGame& game, double now)
         return;
 
     ++perf_ticks_;
+    look_reads_this_tick_ = 0;
+    look_applies_this_tick_ = 0;
     auto timed = [&](const char* what, auto&& fn) {
         const double t0 = now_ms_f();
         fn();
@@ -276,6 +278,7 @@ void Session::tick(IGame& game, double now)
     timed("vehicles", [&] { update_vehicles(game, me, now); });
     timed("people", [&] { update_world_ped_copies(game, me, now); });
     timed("players", [&] { update_remotes(game, me, now); });
+    update_passenger_entry(game, me, now);
     update_goto(game, me, now);
     timed("world", [&] { sync_world(game, now); });
     timed("names", [&] { build_name_tags(game, me); });
@@ -681,6 +684,19 @@ void Session::on_message(IGame& game, const Message& msg, double now)
                 despawn_vehicle(game, it->second);
             vehicles_.erase(it);
         }
+    } else if (auto* m = std::get_if<VehicleLook>(&msg)) {
+        auto it = vehicles_.find(m->net_id);
+        if (it != vehicles_.end() && it->second.owner != my_id_) {
+            IGame::VehicleLook look;
+            look.dirt = m->dirt;
+            look.items = m->items;
+            it->second.look = std::move(look);
+            it->second.look_rounds = 3;
+            it->second.look_next_ms = 0;
+        }
+    } else if (auto* m = std::get_if<PlayerHit>(&msg)) {
+        if (game.ready())
+            on_player_hit(game, *m);
     } else if (auto* m = std::get_if<WorldState>(&msg)) {
         pending_world_ = *m;
         world_from_server_ = true;
@@ -777,6 +793,24 @@ void Session::update_vehicles(IGame& game, const LocalPlayer& me, double now)
             const bool driving = me.vehicle == v.entity && me.seat == -1;
             if (me.vehicle == v.entity)
                 v.used_by_player = true;
+            // Its look: once when shared, then every 10 s while we sit in it
+            // (a paint shop, mud...). One car read per tick.
+            const bool look_due = !v.look_sent || (me.vehicle == v.entity && now - v.look_sent_ms > 10000);
+            if (look_due && look_reads_this_tick_ < 1) {
+                ++look_reads_this_tick_;
+                v.look_sent_ms = now;
+                if (auto look = game.read_vehicle_look(v.entity)) {
+                    const bool changed = !v.look_sent || v.look_sent->items != look->items ||
+                                         std::fabs(v.look_sent->dirt - look->dirt) > 0.05f;
+                    if (changed) {
+                        net_->send(VehicleLook{v.net_id, look->dirt, look->items});
+                        v.look_sent = std::move(*look);
+                    }
+                } else if (!v.look_sent) {
+                    v.look_sent = IGame::VehicleLook{}; // unreadable: do not retry every tick
+                    v.look_sent->dirt = -1.f;
+                }
+            }
             // Moving cars often, parked ones rarely.
             const double interval = driving ? cfg_.send_interval_ms : v.moving ? 100.0 : 1000.0;
             if (now - v.last_state_sent_ms < interval)
@@ -828,6 +862,19 @@ void Session::update_vehicles(IGame& game, const LocalPlayer& me, double now)
             continue;
         if (v.kind == kVehWorld)
             update_world_driver(game, v, now);
+        if (v.look) {
+            if (v.look_entity != v.entity) {        // a new copy: dress it again
+                v.look_entity = v.entity;
+                v.look_rounds = 3;
+                v.look_next_ms = 0;
+            }
+            if (v.look_rounds > 0 && now >= v.look_next_ms && look_applies_this_tick_ < 2) {
+                ++look_applies_this_tick_;
+                const int differed = game.apply_vehicle_look(v.entity, *v.look);
+                v.look_rounds = differed == 0 ? 0 : v.look_rounds - 1;
+                v.look_next_ms = now + 1500;
+            }
+        }
         // We just took the wheel and wait for the server to confirm: leave the car alone.
         if (me.vehicle == v.entity && me.seat == -1)
             continue;
@@ -1034,6 +1081,7 @@ void Session::update_remotes(IGame& game, const LocalPlayer& me, double now)
             continue;
         }
         update_remote_motion(game, r, *sample, now);
+        update_fight(game, r, *sample, now);
         update_dress(game, r, now);
         update_body(game, r, now);
     }
@@ -1110,6 +1158,8 @@ void Session::update_remote_spawn(IGame& game, Remote& r, const PlayerState& s, 
         r.last_task_ms = -1e9;
         r.last_blend = -1.f;
         game.setup_remote_ped(ped);
+        r.hittable = false;
+        r.was_ragdoll = false;
         game.release_model(r.model);
         game.ped_teleport(ped, r.spawn_pos, s.heading);
         log(game, LogLevel::Info, "ped of " + r.name + " created");
@@ -1182,7 +1232,15 @@ void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s_
 
     const Vec3f cur = game.entity_pos(r.ped);
     const float err = length(s.pos - cur);
-    if (!finite(cur) || err > kPedTeleportDist || (s.flags & kPfRagdoll)) {
+    if (s.flags & kPfRagdoll) {
+        // Knocked down: let the copy fall on its own, unless it drifted far.
+        if (finite(cur) && err <= kPedTeleportDist) {
+            r.standing = false;
+            r.last_task_ms = -1e9;
+            return;
+        }
+    }
+    if (!finite(cur) || err > kPedTeleportDist) {
         game.ped_teleport(r.ped, s.pos, s.heading);
         r.standing = false;
         r.last_task_ms = -1e9;
@@ -1220,6 +1278,104 @@ void Session::update_remote_motion(IGame& game, Remote& r, const PlayerState& s_
         r.standing = true;
         r.last_target = s.pos;
     }
+}
+
+// ---------------------------------------------------------------------------
+// Fights and passengers
+
+void Session::update_fight(IGame& game, Remote& r, const PlayerState& s, double now)
+{
+    if (!r.ped.valid())
+        return;
+    // They were knocked down on their PC: knock our copy down too.
+    const bool ragdoll = (s.flags & kPfRagdoll) != 0;
+    if (ragdoll && !r.was_ragdoll && s.vehicle == kNoVehicle)
+        game.ped_ragdoll(r.ped, 1500);
+    r.was_ragdoll = ragdoll;
+
+    if (!r.hittable) {
+        game.make_hittable(r.ped);
+        r.hittable = true;
+        return;
+    }
+    const int dmg = game.hit_by_local_player(r.ped);
+    if (dmg <= 0 || (s.flags & kPfDead))
+        return;
+    if (now - r.last_hit_sent_ms < 200)
+        return;
+    const LocalPlayer me = game.read_local();
+    // Running them over already works by itself (the copy is pushed, their
+    // PC sees the car): only shots count from inside a car.
+    if (me.valid && me.vehicle.valid() && dmg < 25)
+        return;
+    r.hit_combo = now - r.last_hit_sent_ms < 2500 ? r.hit_combo + 1 : 1;
+    r.last_hit_sent_ms = now;
+    PlayerHit h;
+    h.target = r.id;
+    h.damage = static_cast<uint8_t>(std::clamp(dmg, 1, 100));
+    const bool shot = dmg >= 25;
+    if (shot)
+        h.flags |= kHitShot;
+    // Every third punch in a row, or a heavy blow, puts them on the floor.
+    if (dmg >= 20 || (!shot && r.hit_combo % 3 == 0))
+        h.flags |= kHitKnockDown;
+    h.from = me.valid ? me.pos : Vec3f{};
+    net_->send(h);
+}
+
+void Session::on_player_hit(IGame& game, const PlayerHit& h)
+{
+    if (h.target != my_id_)
+        return;
+    EntityRef attacker;
+    std::string who = "?";
+    if (auto it = remotes_.find(h.attacker); it != remotes_.end()) {
+        attacker = it->second.ped;
+        who = it->second.name;
+    }
+    game.take_hit(h.damage, attacker, (h.flags & kHitKnockDown) != 0);
+    log(game, LogLevel::Info, "hit by " + who + " (" + std::to_string(h.damage) +
+                                  ((h.flags & kHitKnockDown) ? ", knocked down)" : ")"));
+}
+
+// The game would pull the other player's copy out of the driver seat (or do
+// nothing): when we head for the wheel of a car another player drives, go
+// for a free passenger seat instead.
+void Session::update_passenger_entry(IGame& game, const LocalPlayer& me, double now)
+{
+    if (me.vehicle.valid() || !me.ped.valid())
+        return;
+    if (now - last_seat_redirect_ms_ < 3000)
+        return;
+    const EntityRef target = game.vehicle_ped_is_entering(me.ped);
+    if (!target.valid())
+        return;
+    const NetVehicle* v = vehicle_by_entity(target);
+    if (!v || v->owner == my_id_)
+        return;
+    const int seat = game.seat_ped_is_entering(me.ped);
+    if (seat >= 0)
+        return;     // already going for a passenger seat
+    bool driven = false;
+    uint32_t taken = 0;  // passenger seats other players use
+    for (const auto& [id, r] : remotes_) {
+        const PlayerState* s = r.buf.latest();
+        if (!s || s->vehicle != v->net_id)
+            continue;
+        if (s->seat == -1)
+            driven = true;
+        else if (s->seat >= 0 && s->seat < 32)
+            taken |= 1u << s->seat;
+    }
+    if (!driven)
+        return;     // nobody at the wheel: take it (the car becomes ours)
+    int free_seat = 0;
+    while (free_seat < 3 && (taken & (1u << free_seat)))
+        ++free_seat;
+    last_seat_redirect_ms_ = now;
+    game.ped_enter_vehicle(me.ped, target, free_seat);
+    log(game, LogLevel::Info, "getting in vehicle " + std::to_string(v->net_id) + " as a passenger (seat " +
+                                  std::to_string(free_seat) + ")");
 }
 
 void Session::despawn_remote(IGame& game, Remote& r)

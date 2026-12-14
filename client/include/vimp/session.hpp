@@ -165,6 +165,11 @@ private:
         double blip_retry_ms = 0;
         double blip_next_move_ms = 0;
         Vec3f blip_pos;
+        // fights
+        bool hittable = false;        // the copy records our hits (make_hittable done)
+        double last_hit_sent_ms = -1e9;
+        int hit_combo = 0;            // our hits in a row (every 3rd knocks down)
+        bool was_ragdoll = false;     // their kPfRagdoll last tick
     };
     struct NetVehicle {
         uint16_t net_id = 0;
@@ -194,6 +199,14 @@ private:
         double last_claim_ms = -1e9;
         Vec3f prev_rot;
         double prev_rot_ms = 0;
+        // look (paint, parts, dirt): the owner's latest, put on our copy in a
+        // few rounds; for our own cars, what we sent last
+        std::optional<IGame::VehicleLook> look;
+        EntityRef look_entity;       // the copy the look was put on
+        int look_rounds = 0;
+        double look_next_ms = 0;
+        double look_sent_ms = -1e9;
+        std::optional<IGame::VehicleLook> look_sent;
     };
 
     void handle_events(IGame& game, double now);
@@ -293,6 +306,13 @@ private:
     void unshare_world_peds(const LocalPlayer& me, bool all);
     void cull_own_peds(IGame& game, const LocalPlayer& me);
     void update_world_ped_copies(IGame& game, const LocalPlayer& me, double now);
+    // Getting in another player's car as a passenger, and fights between players.
+    void update_passenger_entry(IGame& game, const LocalPlayer& me, double now);
+    void update_fight(IGame& game, Remote& r, const PlayerState& s, double now);
+    void on_player_hit(IGame& game, const PlayerHit& h);
+    double last_seat_redirect_ms_ = -1e9;
+    int look_reads_this_tick_ = 0;
+    int look_applies_this_tick_ = 0;
     void despawn_world_ped(IGame& game, WorldPed& p);
     WorldPed* world_ped_by_entity(EntityRef e);
     uint32_t next_claim_key_ = 1;

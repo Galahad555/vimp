@@ -592,6 +592,125 @@ static void test_world_share(uint16_t port, bool verbose)
     server.stop();
 }
 
+// Car paint, getting in as a passenger, and fists between players.
+static void test_players_interact(uint16_t port, bool verbose)
+{
+    ServerConfig scfg;
+    scfg.port = port;
+    scfg.lan_discovery = false;
+    scfg.name = "Fight";
+    Server server(scfg, verbose ? LogFn([](const std::string& s) { std::printf("  [server] %s\n", s.c_str()); })
+                                : LogFn{});
+    CHECK(server.start_async());
+    SessionConfig ca;
+    ca.name = "Ann";
+    ca.share_world = false;
+    SessionConfig cb;
+    cb.name = "Bob";
+    cb.share_world = false;
+    Rig rig(ca, cb);
+    rig.ga.verbose = rig.gb.verbose = verbose;
+
+    // A sits at the wheel of a red car with a spoiler.
+    const uint64_t car_model = 0xCA7;
+    FakeGame::Ent car;
+    car.vehicle = true;
+    car.model = car_model;
+    car.scripted = true;
+    car.pos = rig.ga.me().pos;
+    car.look.dirt = 0.4f;
+    car.look.items = {0x111, 0x222, 0x333};
+    const uint64_t car_id = rig.ga.add(car);
+    rig.ga.me().in_vehicle = car_id;
+    rig.ga.me().seat = -1;
+    rig.gb.me().pos = rig.ga.me().pos + Vec3f{4, 0, 0};
+
+    rig.a.connect("127.0.0.1", port);
+    CHECK(rig.wait(3000, [&] { return rig.a.state() == SessionState::Online; }));
+    rig.b.connect("127.0.0.1", port);
+    CHECK(rig.wait(3000, [&] { return rig.b.state() == SessionState::Online; }));
+    const uint16_t aid = rig.a.my_id(), bid = rig.b.my_id();
+
+    // B's copy of the car gets A's paint and parts.
+    CHECK(rig.wait(8000, [&] {
+        const auto cars = rig.gb.vehicles_with_model(car_model);
+        return cars.size() == 1 && rig.gb.ents[cars[0]].look.items == car.look.items;
+    }));
+    {
+        const auto cars = rig.gb.vehicles_with_model(car_model);
+        CHECK(!cars.empty() && std::fabs(rig.gb.ents[cars[0]].look.dirt - 0.4f) < 0.01f);
+    }
+    // A repaints the car: B follows within the 10 s refresh.
+    rig.ga.ents[car_id].look.items = {0x111, 0x999};
+    CHECK(rig.wait(13000, [&] {
+        const auto cars = rig.gb.vehicles_with_model(car_model);
+        return cars.size() == 1 && rig.gb.ents[cars[0]].look.items == rig.ga.ents[car_id].look.items;
+    }));
+    std::printf("  B's copy of A's car has A's paint, also after a repaint\n");
+
+    // B walks to the driver door of the car A drives: B goes for a passenger seat.
+    CHECK(rig.wait(5000, [&] {
+        auto d = rig.b.remote_debug(aid);
+        return d && d->spawned && rig.gb.get(d->ped) && rig.gb.get(d->ped)->in_vehicle != 0;
+    }));
+    const uint64_t b_copy_car = rig.gb.vehicles_with_model(car_model).at(0);
+    rig.gb.me().entering = b_copy_car;
+    rig.gb.me().entering_seat = -1;
+    CHECK(rig.wait(2000, [&] { return !rig.gb.enter_orders.empty(); }));
+    if (!rig.gb.enter_orders.empty()) {
+        CHECK(rig.gb.enter_orders[0].first == b_copy_car);
+        CHECK_MSG(rig.gb.enter_orders[0].second == 0, "seat %d", rig.gb.enter_orders[0].second);
+    }
+    // B sits there: A sees B's copy in the passenger seat of the real car.
+    rig.gb.me().entering = 0;
+    rig.gb.me().in_vehicle = b_copy_car;
+    rig.gb.me().seat = 0;
+    CHECK(rig.wait(4000, [&] {
+        auto d = rig.a.remote_debug(bid);
+        const auto* e = d ? rig.ga.get(d->ped) : nullptr;
+        return e && e->in_vehicle == car_id && e->seat == 0;
+    }));
+    CHECK_MSG(rig.ga.ents[car_id].in_vehicle == 0 && rig.ga.me().in_vehicle == car_id, "A lost the wheel");
+    std::printf("  B gets in A's car as a passenger; A keeps driving\n");
+
+    // Both get out. B punches A's copy three times: A takes three hits from
+    // B's copy, the third one knocks A down; A's copy falls on B's screen.
+    rig.ga.me().in_vehicle = 0;
+    rig.ga.me().seat = -2;
+    rig.ga.me().pos = rig.ga.me().pos + Vec3f{0, 3, 0};
+    rig.gb.me().in_vehicle = 0;
+    rig.gb.me().seat = -2;
+    rig.gb.me().pos = rig.ga.me().pos + Vec3f{1.5f, 0, 0};
+    std::optional<Session::RemoteDebug> a_on_b;
+    CHECK(rig.wait(4000, [&] {
+        a_on_b = rig.b.remote_debug(aid);
+        const auto* e = a_on_b ? rig.gb.get(a_on_b->ped) : nullptr;
+        return e && e->in_vehicle == 0 && e->hittable;
+    }));
+    for (int i = 0; i < 3 && a_on_b; ++i) {
+        rig.gb.get(a_on_b->ped)->hits_pending = 1;
+        const std::size_t before = rig.ga.hits_taken.size();
+        CHECK(rig.wait(2000, [&] { return rig.ga.hits_taken.size() > before; }));
+        rig.run(250);
+    }
+    CHECK_MSG(rig.ga.hits_taken.size() == 3, "A took %zu hits", rig.ga.hits_taken.size());
+    if (rig.ga.hits_taken.size() == 3) {
+        auto bd = rig.a.remote_debug(bid);
+        CHECK(bd && rig.ga.hits_taken[0].attacker == FakeGame::id_of(bd->ped));
+        CHECK(!rig.ga.hits_taken[0].knock_down && !rig.ga.hits_taken[1].knock_down);
+        CHECK(rig.ga.hits_taken[2].knock_down);
+    }
+    // A goes down (ragdoll flag): B's copy of A falls too.
+    rig.ga.me().ragdoll = true;
+    CHECK(rig.wait(3000, [&] { return a_on_b && rig.gb.get(a_on_b->ped) && rig.gb.get(a_on_b->ped)->ragdoll; }));
+    std::printf("  B's punches reach A (third one knocks A down); B sees A fall\n");
+
+    rig.a.disconnect(&rig.ga, "end");
+    rig.b.disconnect(&rig.gb, "end");
+    server.stop_async();
+    server.stop();
+}
+
 int main(int argc, char** argv)
 {
     const std::string which = argc > 1 ? argv[1] : "all";
@@ -623,6 +742,7 @@ int main(int argc, char** argv)
     run("reject", [&] { test_reject(static_cast<uint16_t>(port + 10)); });
     run("session", [&] { test_session(static_cast<uint16_t>(port + 20), verbose); });
     run("world", [&] { test_world_share(static_cast<uint16_t>(port + 30), verbose); });
+    run("players", [&] { test_players_interact(static_cast<uint16_t>(port + 40), verbose); });
     std::printf(g_failures ? "%d failures\n" : "all OK\n", g_failures);
     return g_failures ? 1 : 0;
 }

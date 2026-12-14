@@ -57,7 +57,7 @@ Your character (clothes and look)
     plugins\modmee_core\modmee_core.dll with the ones from modmee-vimp. Every player
     who wants their body to show (and who wants to see the others') needs it.
     Face sliders, hair colour and voice are not sent yet.
-  - Everyone needs the same vimp version (0.6.0).
+  - Everyone needs the same vimp version (0.7.0).
   - To test it alone: the bot dresses like you and copies your body. If you change, type !outfit.
 
 Play on LAN (no port forwarding)
@@ -80,6 +80,12 @@ Play on LAN (no port forwarding)
     If one of those people gets knocked down or dies, everyone sees it. Far from
     everyone, you have your own world as usual. Hitting people or cars that belong to
     the other player's world doesn't carry over yet (that comes next).
+  - Cars keep their paint, parts and dirt on everyone's screen.
+  - Passenger: walk to the car another player is driving and press the enter key;
+    you go to a passenger seat instead of pulling them out.
+  - Fights: punch, kick or shoot the other player and they take the damage on their
+    PC. Three punches in a row (or a strong blow) knock them down, and you see them
+    fall. Their punch animation doesn't show on your screen yet.
   - T opens the chat (or the key you pick), Enter sends it, Esc closes it.
 
 Test alone, with a bot

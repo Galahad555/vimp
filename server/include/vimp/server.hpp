@@ -82,6 +82,7 @@ private:
         Vec3f rot;
         uint8_t kind = kVehPlayer;
         uint64_t driver_model = 0;
+        std::optional<VehicleLook> look;
         uint32_t created_ms = 0;
         uint32_t last_update_ms = 0;
     };
@@ -89,6 +90,8 @@ private:
     void on_connect(_ENetPeer* peer);
     void on_disconnect(_ENetPeer* peer);
     void on_message(PlayerSlot& from, const Message& msg);
+    void handle_vehicle_look(PlayerSlot& from, const VehicleLook& m);
+    void handle_player_hit(PlayerSlot& from, const PlayerHit& m);
     void handle_hello(PlayerSlot& from, const Hello& m);
     void handle_player_state(PlayerSlot& from, PlayerState m);
     void handle_vehicle_claim(PlayerSlot& from, const VehicleClaim& m);

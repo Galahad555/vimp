@@ -57,6 +57,14 @@ public:
     void clear_ambient_peds() override;
     void ped_ragdoll(EntityRef ped, int ms) override;
     void ped_kill(EntityRef ped) override;
+    std::optional<VehicleLook> read_vehicle_look(EntityRef vehicle) override;
+    int apply_vehicle_look(EntityRef vehicle, const VehicleLook& look) override;
+    EntityRef vehicle_ped_is_entering(EntityRef ped) override;
+    int seat_ped_is_entering(EntityRef ped) override;
+    void ped_enter_vehicle(EntityRef ped, EntityRef vehicle, int seat) override;
+    void make_hittable(EntityRef ped) override;
+    int hit_by_local_player(EntityRef ped) override;
+    void take_hit(int damage, EntityRef attacker, bool knock_down) override;
     void drive_vehicle(EntityRef vehicle, Vec3f pos, Vec3f rot, Vec3f vel, bool teleport) override;
     std::optional<WorldState> read_world() override;
     void apply_world(const WorldState& w, bool set_clock, bool set_weather) override;

@@ -138,6 +138,28 @@ public:
     virtual void ped_ragdoll(EntityRef ped, int ms) = 0;
     virtual void ped_kill(EntityRef ped) = 0;
 
+    // A car's look: its mod items (paint, livery, wheels, parts...) and dirt.
+    // apply returns how many items still differed before this round (0 = same).
+    struct VehicleLook {
+        float dirt = 0.f;
+        std::vector<uint32_t> items;
+    };
+    virtual std::optional<VehicleLook> read_vehicle_look(EntityRef vehicle) = 0;
+    virtual int apply_vehicle_look(EntityRef vehicle, const VehicleLook& look) = 0;
+
+    // Getting in: which car and seat the ped is heading for (invalid / -3 when
+    // none), and the order to get in a given seat (-1 driver, 0.. passengers).
+    virtual EntityRef vehicle_ped_is_entering(EntityRef ped) = 0;
+    virtual int seat_ped_is_entering(EntityRef ped) = 0;
+    virtual void ped_enter_vehicle(EntityRef ped, EntityRef vehicle, int seat) = 0;
+
+    // Fights. A player's copy that can be hit (it keeps its health), whether
+    // the local player hit it since the last call (0 = no; else a damage
+    // guess), and a hit taken by the local player from another player's copy.
+    virtual void make_hittable(EntityRef ped) = 0;
+    virtual int hit_by_local_player(EntityRef ped) = 0;
+    virtual void take_hit(int damage, EntityRef attacker, bool knock_down) = 0;
+
     // World.
     virtual std::optional<WorldState> read_world() = 0;
     virtual void apply_world(const WorldState& w, bool set_clock, bool set_weather) = 0;

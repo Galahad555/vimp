@@ -489,7 +489,153 @@ void ViseGame::clear_ambient_peds()
 
 void ViseGame::ped_ragdoll(EntityRef ped, int ms)
 {
+    // Copies are made with ragdoll off (setup_remote_ped): allow it first.
+    inv_.call<void>(N::PED::SET_PED_CAN_RAGDOLL, H(ped), true);
     (void)vise::game::Ragdoll(inv_).request_script(H(ped), ms, ms + 500);
+}
+
+namespace {
+// Reads a script array of mod items (VISE notes: count at +0x08, element size
+// at +0x10, elements from +0x28, the item hash in the low 4 bytes).
+int read_item_array(uint64_t ptr, uint32_t* out, int max_out)
+{
+#if defined(_MSC_VER)
+    if (ptr < 0x10000)
+        return -1;
+    __try {
+        const auto* arr = reinterpret_cast<const uint8_t*>(ptr);
+        const uint32_t count = *reinterpret_cast<const uint32_t*>(arr + 0x08);
+        const uint32_t elem = *reinterpret_cast<const uint32_t*>(arr + 0x10);
+        if (elem < 4 || elem > 0x40 || count > 1024)
+            return -1;
+        const int n = static_cast<int>(std::min<uint32_t>(count, static_cast<uint32_t>(max_out)));
+        for (int i = 0; i < n; ++i)
+            out[i] = *reinterpret_cast<const uint32_t*>(arr + 0x28 + static_cast<size_t>(i) * elem);
+        return n;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+#else
+    (void)ptr;
+    (void)out;
+    (void)max_out;
+    return -1;
+#endif
+}
+} // namespace
+
+std::optional<IGame::VehicleLook> ViseGame::read_vehicle_look(EntityRef vehicle)
+{
+    alignas(16) uint64_t arr[4] = {};
+    inv_.call<void>(N::VEHICLE::_GET_MOD_ITEMS_ON_VEHICLE, H(vehicle), &arr[0]);
+    uint32_t items[512];
+    const int n = read_item_array(arr[0], items, 512);
+    if (n < 0)
+        return std::nullopt;
+    VehicleLook look;
+    look.items.assign(items, items + n);
+    std::sort(look.items.begin(), look.items.end());
+    look.items.erase(std::unique(look.items.begin(), look.items.end()), look.items.end());
+    look.dirt = inv_.call<float>(N::VEHICLE::GET_VEHICLE_DIRT_LEVEL, H(vehicle));
+    if (!std::isfinite(look.dirt))
+        look.dirt = 0.f;
+    return look;
+}
+
+int ViseGame::apply_vehicle_look(EntityRef vehicle, const VehicleLook& look)
+{
+    // VISE recipe: take off what the source lacks, put on what it has, set the
+    // dirt; call again a moment later for whatever didn't take.
+    const auto cur = read_vehicle_look(vehicle);
+    if (!cur)
+        return -1;
+    int differ = 0;
+    const auto h = H(vehicle);
+    for (uint32_t it : cur->items)
+        if (!std::binary_search(look.items.begin(), look.items.end(), it)) {
+            inv_.call<void>(N::VEHICLE::_REMOVE_MOD_ITEM_FROM_VEHICLE, h, it);
+            ++differ;
+        }
+    for (uint32_t it : look.items)
+        if (!std::binary_search(cur->items.begin(), cur->items.end(), it)) {
+            inv_.call<void>(N::VEHICLE::_ADD_MOD_ITEM_TO_VEHICLE, h, it, false);
+            ++differ;
+        }
+    if (std::fabs(cur->dirt - look.dirt) > 0.05f)   // dirt is 0..1
+        inv_.call<void>(N::VEHICLE::SET_VEHICLE_DIRT_LEVEL, h, look.dirt);
+    return differ;
+}
+
+EntityRef ViseGame::vehicle_ped_is_entering(EntityRef ped)
+{
+    const auto v = inv_.call<NativeHandle>(N::PED::GET_VEHICLE_PED_IS_ENTERING, H(ped), false);
+    return v.valid() ? R(v) : EntityRef{};
+}
+
+int ViseGame::seat_ped_is_entering(EntityRef ped)
+{
+    return inv_.call<int32_t>(N::PED::GET_SEAT_PED_IS_TRYING_TO_ENTER, H(ped));
+}
+
+void ViseGame::ped_enter_vehicle(EntityRef ped, EntityRef vehicle, int seat)
+{
+    // (ped, vehicle, timeout ms, seat, speed, flags); a timeout of 0 aborts (VISE notes).
+    inv_.call<void>(N::TASK::TASK_ENTER_VEHICLE, H(ped), H(vehicle), int32_t{5000}, int32_t{seat}, 1.0f, int32_t{0});
+}
+
+void ViseGame::make_hittable(EntityRef ped)
+{
+    // Not invincible, so the game records hits on it, but it loses only a
+    // tenth of the damage: the real health lives on the other player's PC.
+    const auto h = H(ped);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_INVINCIBLE, h, false);
+    inv_.call<void>(N::ENTITY::SET_ENTITY_MAX_HEALTH, h, int32_t{1000});
+    vise::game::Entity(inv_, h).set_health(1000);
+    inv_.call<void>(N::PED::_SET_TOTAL_PED_DAMAGE_MODIFIER, h, 0.1f);
+    inv_.call<void>(N::ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, h);
+}
+
+int ViseGame::hit_by_local_player(EntityRef ped)
+{
+    const auto h = H(ped);
+    const auto me = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    const bool by_me = inv_.call<bool>(N::ENTITY::HAS_ENTITY_BEEN_DAMAGED_BY_ENTITY, h, me, true, true);
+    const int32_t hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_HEALTH, h);
+    const bool hurt = hp > 0 && hp < 1000;
+    if (!by_me && !hurt)
+        return 0;
+    const bool shooting = inv_.call<bool>(N::PED::IS_PED_SHOOTING, me);
+    if (!by_me) {
+        // The damage record may miss melee: take a health drop as our hit when
+        // we stand right next to it (or are shooting).
+        const Vec3f a = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, h, true));
+        const Vec3f b = F(inv_.call<vise::Vec3>(N::ENTITY::GET_ENTITY_COORDS, me, true));
+        if (!shooting && length(a - b) > 3.5f) {
+            vise::game::Entity(inv_, h).set_health(1000);
+            return 0;
+        }
+    }
+    inv_.call<void>(N::ENTITY::CLEAR_ENTITY_LAST_DAMAGE_ENTITY, h);
+    vise::game::Entity(inv_, h).set_health(1000);
+    // How hard: the copy lost a tenth of the real damage; on a player's ~200
+    // health that is lost * 5 percent. With a floor: a punch 8, a shot 25.
+    const int lost = hurt ? (1000 - hp) : 0;
+    int dmg = shooting ? 25 : 8;
+    dmg = std::max(dmg, std::min(lost * 5, 80));
+    return dmg;
+}
+
+void ViseGame::take_hit(int damage, EntityRef attacker, bool knock_down)
+{
+    const auto me = inv_.call<NativeHandle>(N::PLAYER::PLAYER_PED_ID);
+    // damage is on a 0..100 scale: turn it into the player's own health points.
+    const int32_t max_hp = inv_.call<int32_t>(N::ENTITY::GET_ENTITY_MAX_HEALTH, me);
+    const int32_t hp_dmg = std::max<int32_t>(1, damage * (max_hp > 0 ? max_hp : 200) / 100);
+    // (ped, damage, flags, instigator, bool, weapon hash) per the VISE verified list.
+    inv_.call<void>(N::PED::APPLY_DAMAGE_TO_PED, me, hp_dmg, int32_t{0},
+                    attacker.valid() ? H(attacker) : NativeHandle{}, false, uint32_t{0});
+    if (knock_down)
+        (void)vise::game::Ragdoll(inv_).request_script(me, 1200, 2000);
 }
 
 void ViseGame::ped_kill(EntityRef ped)

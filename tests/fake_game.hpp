@@ -5,6 +5,7 @@
 
 #include "vimp/game.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
@@ -34,6 +35,11 @@ public:
         bool ragdoll = false;
         bool dead = false;
         std::vector<uint64_t> outfit;
+        VehicleLook look;             // vehicles: paint / parts / dirt
+        bool hittable = false;
+        int hits_pending = 0;         // the local player hit it (test sets this)
+        uint64_t entering = 0;        // car this ped is heading for
+        int entering_seat = -3;
     };
 
     std::string tag;
@@ -122,6 +128,7 @@ public:
         lp.heading = e.heading;
         lp.vel = e.vel;
         lp.model = e.model;
+        lp.flags = static_cast<uint8_t>((e.ragdoll ? kPfRagdoll : 0) | (e.dead ? kPfDead : 0));
         if (e.in_vehicle && ents.count(e.in_vehicle)) {
             lp.vehicle = ref(e.in_vehicle);
             lp.seat = e.seat;
@@ -293,6 +300,73 @@ public:
     {
         if (auto* e = get(p))
             e->dead = true;
+    }
+
+    int look_applies = 0;
+    std::optional<VehicleLook> read_vehicle_look(EntityRef v) override
+    {
+        auto* e = get(v);
+        if (!e || !e->vehicle)
+            return std::nullopt;
+        return e->look;
+    }
+    int apply_vehicle_look(EntityRef v, const VehicleLook& look) override
+    {
+        auto* e = get(v);
+        if (!e)
+            return 0;
+        ++look_applies;
+        int diff = 0;
+        for (auto i : look.items)
+            if (std::find(e->look.items.begin(), e->look.items.end(), i) == e->look.items.end())
+                ++diff;
+        for (auto i : e->look.items)
+            if (std::find(look.items.begin(), look.items.end(), i) == look.items.end())
+                ++diff;
+        e->look = look;
+        return diff;
+    }
+    EntityRef vehicle_ped_is_entering(EntityRef p) override
+    {
+        auto* e = get(p);
+        return e && e->entering ? ref(e->entering) : EntityRef{};
+    }
+    int seat_ped_is_entering(EntityRef p) override
+    {
+        auto* e = get(p);
+        return e && e->entering ? e->entering_seat : -3;
+    }
+    std::vector<std::pair<uint64_t, int>> enter_orders; // (car, seat)
+    void ped_enter_vehicle(EntityRef p, EntityRef v, int seat) override
+    {
+        enter_orders.push_back({id_of(v), seat});
+        if (auto* e = get(p)) {
+            e->entering = id_of(v);
+            e->entering_seat = seat;
+        }
+    }
+    void make_hittable(EntityRef p) override
+    {
+        if (auto* e = get(p))
+            e->hittable = true;
+    }
+    int hit_by_local_player(EntityRef p) override
+    {
+        auto* e = get(p);
+        if (!e || !e->hittable || e->hits_pending <= 0)
+            return 0;
+        --e->hits_pending;
+        return 10;
+    }
+    struct TakenHit {
+        int damage;
+        uint64_t attacker;
+        bool knock_down;
+    };
+    std::vector<TakenHit> hits_taken;
+    void take_hit(int damage, EntityRef attacker, bool knock_down) override
+    {
+        hits_taken.push_back({damage, id_of(attacker), knock_down});
     }
     void clear_ambient_vehicles() override
     {
