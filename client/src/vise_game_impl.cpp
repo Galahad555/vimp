@@ -335,7 +335,8 @@ void ViseGame::log_pose_probe()
     };
     static constexpr Probe probes[] = {
         {"eval_pose", 0x04DA5740}, {"bone_local", 0x04DA5A80}, {"ped_skeleton_of", 0x04E258A0},
-        {"ped_skeleton_inner", 0x04E258F0}, {"cloth_job", 0x048B0590},
+        {"ped_skeleton_inner", 0x04E258F0}, {"cloth_job", 0x048B0590}, {"drivers_job", 0x048B3530},
+        {"handle_to_ped", 0x0526E340},
     };
     for (const auto& p : probes) {
         if (p.rva + 64 > info.image_size)
